@@ -16,7 +16,7 @@ import Foundation
 /// handlers in their respective `RootView.swift` files map cases to views.
 /// Each case is declared parameter-free unless the destination genuinely
 /// needs payload data; only `contextRuleEditor` currently does.
-public enum Route: Hashable {
+public enum Route: Hashable, Sendable {
 
     /// Main dashboard screen (kit init, balances, activity log, navigation).
     case main
