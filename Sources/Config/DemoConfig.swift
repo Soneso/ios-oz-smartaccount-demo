@@ -4,6 +4,7 @@
 // Copyright (c) 2026 Soneso. All rights reserved.
 
 import Foundation
+import stellarsdk
 
 // ============================================================================
 // MARK: - DemoConfig
@@ -41,12 +42,22 @@ public enum DemoConfig {
 
     /// WASM hash of the multisig smart account contract (OZ stellar-contracts v0.8.0).
     ///
-    /// Passed to OZSmartAccountConfig.accountWasmHash for wallet deployment. The
-    /// SDK signs for this build with the v0.8.0 digest and for wallets on other
-    /// builds, such as the v0.7.0 build 86b49fe0, with the v0.7 digest.
+    /// Passed to OZSmartAccountConfig.accountWasmHash for wallet deployment; the
+    /// SDK signs for this build with the v0.8.0 digest. ``acceptedWasmHashes``
+    /// also accepts the v0.7.0 build 86b49fe0, mapped to the v0.7 digest by
+    /// ``authDigestSchemes``; the kit refuses wallets on any other build.
     /// Update after a testnet reset or contract upgrade. The hash is a 64-character
     /// lowercase hex string representing the SHA-256 digest of the on-chain WASM binary.
     public static let accountWasmHash = "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
+
+    /// WASM hash of the v0.7.0 smart account build.
+    private static let legacyAccountWasmHash = "86b49fe03f7df0ad1c2a28bd8361b923ab57096e09f397f92f0c00ae3bd06d28"
+
+    /// Account builds accepted by the demo: current v0.8.0, then v0.7.0.
+    public static let acceptedWasmHashes = [accountWasmHash, legacyAccountWasmHash]
+
+    /// Digest for v0.7.0; the SDK table supplies the preimage digest for the current build.
+    public static let authDigestSchemes: [String: OZAuthDigestScheme] = [legacyAccountWasmHash: .legacyConcat]
 
     // -------------------------------------------------------------------------
     // MARK: Verifier Contracts

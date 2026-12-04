@@ -67,7 +67,7 @@ struct ContractPickerSheetTests {
 
         // Second call: finalize — simulate picker selection
         ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
-        ops.contextRulesCount = 1
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection()
         let finalResult = try await deps.flow.finalizeAmbiguous(
             credentialId: credId,
             contractAddress: WalletConnectionFixtures.contractId

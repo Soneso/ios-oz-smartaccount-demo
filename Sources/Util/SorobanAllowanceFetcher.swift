@@ -18,15 +18,26 @@ import stellarsdk
 /// formatted as a decimal string via ``formatSmallestUnitsAsDecimal(_:)`` —
 /// a token-agnostic alias used here so the formatting call reads correctly
 /// at the DEMO-token call site (the allowance is expressed in the token's
-/// smallest unit, not in XLM). Simulation failures are surfaced to the
-/// caller as a thrown `BalanceFetchError`.
+/// smallest unit, not in XLM). Simulation failures are caught by
+/// `fetchAllowance`, which returns `nil`.
 ///
 /// A short-lived `SorobanServer` is created from `DemoConfig.rpcURL` for each
 /// call and discarded after the simulation completes.
 public struct SorobanAllowanceFetcher: AllowanceFetcherType, Sendable {
 
+    private let simulateCall: SACBalanceFetcher.SimulationCall
+
     /// Creates a fetcher. RPC calls target `DemoConfig.rpcURL`.
-    public init() {}
+    public init() {
+        self.init { request in
+            await SorobanServer(endpoint: DemoConfig.rpcURL).simulateTransaction(simulateTxRequest: request)
+        }
+    }
+
+    /// Creates a fetcher that sends its simulations through `simulate`.
+    init(simulate: @escaping SACBalanceFetcher.SimulationCall) {
+        simulateCall = simulate
+    }
 
     public func fetchAllowance(
         tokenContract: String,
@@ -47,10 +58,15 @@ public struct SorobanAllowanceFetcher: AllowanceFetcherType, Sendable {
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Private
+    // MARK: - Simulation
     // -------------------------------------------------------------------------
 
-    private func simulate(
+    /// Simulates `allowance(from, spender)` and returns the allowance in the
+    /// token's smallest unit.
+    ///
+    /// - Throws: `BalanceFetchError.simulationFailed` with the RPC or contract
+    ///   message; `StellarSDKError` variants for malformed addresses.
+    func simulate(
         tokenContract: String,
         smartAccountContractId: String,
         spenderAddress: String
@@ -60,13 +76,10 @@ public struct SorobanAllowanceFetcher: AllowanceFetcherType, Sendable {
             smartAccountContractId: smartAccountContractId,
             spenderAddress: spenderAddress
         )
-        let server = SorobanServer(endpoint: DemoConfig.rpcURL)
-        let simResponse = await server.simulateTransaction(
-            simulateTxRequest: SimulateTransactionRequest(transaction: transaction)
-        )
+        let simResponse = await simulateCall(SimulateTransactionRequest(transaction: transaction))
         switch simResponse {
         case .failure(let rpcError):
-            throw BalanceFetchError.simulationFailed(reason: rpcError.localizedDescription)
+            throw BalanceFetchError.simulationFailed(reason: rpcFailureMessage(rpcError))
         case .success(let simulation):
             if let simError = simulation.error {
                 throw BalanceFetchError.simulationFailed(reason: simError)
@@ -77,6 +90,10 @@ public struct SorobanAllowanceFetcher: AllowanceFetcherType, Sendable {
             return try SACBalanceFetcher.extractI128AsInt128(from: scVal)
         }
     }
+
+    // -------------------------------------------------------------------------
+    // MARK: - Private
+    // -------------------------------------------------------------------------
 
     private func buildSimulationTransaction(
         tokenContract: String,

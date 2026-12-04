@@ -204,9 +204,10 @@ public struct WalletCreationScreenCore: View { // swiftlint:disable:this type_bo
                     .accessibilityAddTraits(.isHeader)
 
                 Text(
-                    "Creating a wallet will register a passkey with your device and deploy a " +
+                    "Creating a wallet registers a passkey with your device and deploys a " +
                     "smart account contract to the Stellar network. The passkey is used to " +
-                    "authenticate and sign transactions."
+                    "authenticate and sign transactions. Without auto-deploy, the new wallet " +
+                    "is not connected until it is deployed, and an existing connection stays."
                 )
                 .font(Typography.secondary)
                 .foregroundStyle(.secondary)
@@ -271,13 +272,15 @@ public struct WalletCreationScreenCore: View { // swiftlint:disable:this type_bo
             .accessibilityHint(
                 autoSubmit
                     ? "On. The contract will be deployed immediately after passkey creation."
-                    : "Off. The deploy transaction will be prepared but not submitted."
+                    : "Off. The deploy transaction will be prepared but not submitted, " +
+                      "and the current connection stays."
             )
         } footer: {
             #if os(iOS)
             Text(
                 "Submit the deployment transaction immediately after passkey " +
-                "creation. Disable to deploy later from the Connect Wallet screen."
+                "creation. Disable to deploy later from the creation result or " +
+                "from Pending Deployments on the Connect Wallet screen."
             )
             .font(Typography.metadata)
             .foregroundStyle(.tertiary)
@@ -402,18 +405,7 @@ public struct WalletCreationScreenCore: View { // swiftlint:disable:this type_bo
     @ViewBuilder
     private func iOSResultSection(_ result: WalletCreationResult) -> some View {
         Section {
-            if result.isDeployed {
-                DeployedResultCard(result: result, snackbarMessage: $snackbarMessage) {
-                    onDismiss()
-                }
-            } else {
-                UndeployedResultCard(
-                    result: result,
-                    snackbarMessage: $snackbarMessage,
-                    onDeployed: { updated in createResult = updated },
-                    onGoToMain: { onDismiss() }
-                )
-            }
+            resultCard(result)
         }
         .listRowInsets(EdgeInsets(
             top: Self.resultRowVerticalPadding,
@@ -506,24 +498,36 @@ public struct WalletCreationScreenCore: View { // swiftlint:disable:this type_bo
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Self.resultPaneSpacing) {
                 if let result = createResult {
-                    if result.isDeployed {
-                        DeployedResultCard(result: result, snackbarMessage: $snackbarMessage) {
-                            onDismiss()
-                        }
-                    } else {
-                        UndeployedResultCard(
-                            result: result,
-                            snackbarMessage: $snackbarMessage,
-                            onDeployed: { updated in createResult = updated },
-                            onGoToMain: { onDismiss() }
-                        )
-                    }
+                    resultCard(result)
                 }
             }
             .padding()
         }
     }
     #endif
+
+    // -------------------------------------------------------------------------
+    // MARK: - Result card
+    // -------------------------------------------------------------------------
+
+    /// The card for this creation's own result: deployed, or pending and
+    /// confirmed-with-later-failure, which the undeployed card distinguishes.
+    @ViewBuilder
+    private func resultCard(_ result: WalletCreationResult) -> some View {
+        switch result.outcome {
+        case .deployed:
+            DeployedResultCard(result: result, snackbarMessage: $snackbarMessage) {
+                onDismiss()
+            }
+        case .confirmedWithLaterFailure, .pending:
+            UndeployedResultCard(
+                result: result,
+                snackbarMessage: $snackbarMessage,
+                onResultChanged: { updated in createResult = updated },
+                onGoToMain: { onDismiss() }
+            )
+        }
+    }
 
     // -------------------------------------------------------------------------
     // MARK: - Action
@@ -561,27 +565,19 @@ public struct WalletCreationScreenCore: View { // swiftlint:disable:this type_bo
         createResult = result
     }
 
-    /// Handles errors thrown by the `createWallet` task.
+    /// Shows the ``CreationErrorBanner`` for an error thrown by the
+    /// `createWallet` task.
     @MainActor
     private func handleCreationError(_ error: Error) {
-        if let walletErr = error as? WalletCreationError {
-            switch walletErr {
-            case .userCanceled:
-                cancelledMessage = "Passkey registration cancelled by user"
-                errorMessage = nil
-            case .invalidUsername(let reason):
-                errorMessage = "Failed to create wallet: \(ActivityLogState.redact(reason))"
-                cancelledMessage = nil
-            default:
-                let desc = ActivityLogState.redact(
-                    walletErr.errorDescription ?? actionableMessage(for: error)
-                )
-                errorMessage = "Failed to create wallet: \(desc)"
-                cancelledMessage = nil
-            }
-        } else {
-            errorMessage = "Failed to create wallet: \(ActivityLogState.redact(actionableMessage(for: error)))"
+        switch CreationErrorBanner(error: error) {
+        case .cancelled(let message):
+            cancelledMessage = message
+            errorMessage = nil
+        case .failed(let message):
+            errorMessage = message
             cancelledMessage = nil
+        case nil:
+            break
         }
     }
 

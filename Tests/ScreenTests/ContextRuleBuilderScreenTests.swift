@@ -39,7 +39,7 @@ struct ContextTypeOptionDisplayTests {
     func descriptions() {
         #expect(
             ContextTypeOption.defaultRule.description ==
-            "Matches any operation that does not match a more specific rule"
+            "Fallback within a signer-matching tier; a specific rule takes precedence"
         )
         #expect(
             ContextTypeOption.callContract.description ==

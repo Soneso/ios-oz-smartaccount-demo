@@ -24,6 +24,7 @@ struct EditFlowPair {
     let manager: MockContextRuleManagerFull
     let executor: MockSmartAccountExecutor
     let demoState: DemoState
+    let log: ActivityLogState
     /// Real external signer manager injected into `demoState`.
     let signers: OZExternalSignerManager
     /// Real Ed25519 adapter wired into the manager and `demoState`.
@@ -45,9 +46,10 @@ enum EditFlowFixtures {
         let executor = MockSmartAccountExecutor()
         let state = ContextRuleFixtures.connectedState()
         let seam = DemoExternalSignersTestSupport.install(into: state)
+        let log = ActivityLogState()
         let flow = ContextRuleFlow(
             demoState: state,
-            activityLog: ActivityLogState(),
+            activityLog: log,
             contextRuleManager: manager,
             smartAccountExecutor: executor,
             webAuthnVerifierAddress: BuilderFixtures.webauthnVerifier,
@@ -58,6 +60,7 @@ enum EditFlowFixtures {
             manager: manager,
             executor: executor,
             demoState: state,
+            log: log,
             signers: seam.manager,
             adapter: seam.adapter
         )

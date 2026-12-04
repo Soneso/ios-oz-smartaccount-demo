@@ -140,7 +140,7 @@ struct ApprovalInboxFlowApproveTests {
 
     @Test("approve rebuilds the exact call, submits, and reports the hash back")
     @MainActor
-    func approve_happyPath() async {
+    func approve_happyPath() async throws {
         let args = InboxFixtures.transferArgs(
             from: InboxFixtures.smartAccount,
             to: InboxFixtures.recipientG,
@@ -153,7 +153,7 @@ struct ApprovalInboxFlowApproveTests {
         contractCall.result = OZTransactionResult(success: true, hash: InboxFixtures.txHash, error: nil)
         let flow = InboxFixtures.makeFlow(coordination: coordination, contractCall: contractCall)
 
-        let result = await flow.approveRequest(request)
+        let result = try await flow.approveRequest(request)
 
         #expect(result.success)
         #expect(result.hash == InboxFixtures.txHash)
@@ -167,7 +167,7 @@ struct ApprovalInboxFlowApproveTests {
 
     @Test("approve refuses an escalation targeting a different account before any ceremony")
     @MainActor
-    func approve_accountMismatch_refusesBeforeSubmit() async {
+    func approve_accountMismatch_refusesBeforeSubmit() async throws {
         let args = InboxFixtures.transferArgs(
             from: InboxFixtures.smartAccount,
             to: InboxFixtures.recipientG,
@@ -182,7 +182,7 @@ struct ApprovalInboxFlowApproveTests {
         let contractCall = MockContractCallOperations()
         let flow = InboxFixtures.makeFlow(coordination: coordination, contractCall: contractCall)
 
-        let result = await flow.approveRequest(request)
+        let result = try await flow.approveRequest(request)
 
         #expect(!result.success)
         #expect(contractCall.callCount == 0)
@@ -191,7 +191,7 @@ struct ApprovalInboxFlowApproveTests {
 
     @Test("approve aborts when the escalation is no longer pending server-side")
     @MainActor
-    func approve_staleRequest_aborts() async {
+    func approve_staleRequest_aborts() async throws {
         let args = InboxFixtures.transferArgs(
             from: InboxFixtures.smartAccount,
             to: InboxFixtures.recipientG,
@@ -205,7 +205,7 @@ struct ApprovalInboxFlowApproveTests {
         let contractCall = MockContractCallOperations()
         let flow = InboxFixtures.makeFlow(coordination: coordination, contractCall: contractCall)
 
-        let result = await flow.approveRequest(request)
+        let result = try await flow.approveRequest(request)
 
         #expect(!result.success)
         #expect(contractCall.callCount == 0)
@@ -213,7 +213,7 @@ struct ApprovalInboxFlowApproveTests {
 
     @Test("a confirmed tx whose report-back fails flags confirmedOnChain and never re-submits")
     @MainActor
-    func approve_reportBackFails_thenRetrySucceeds() async {
+    func approve_reportBackFails_thenRetrySucceeds() async throws {
         let args = InboxFixtures.transferArgs(
             from: InboxFixtures.smartAccount,
             to: InboxFixtures.recipientG,
@@ -227,14 +227,14 @@ struct ApprovalInboxFlowApproveTests {
         contractCall.result = OZTransactionResult(success: true, hash: InboxFixtures.txHash, error: nil)
         let flow = InboxFixtures.makeFlow(coordination: coordination, contractCall: contractCall)
 
-        let first = await flow.approveRequest(request)
+        let first = try await flow.approveRequest(request)
         #expect(!first.success)
         #expect(first.confirmedOnChain)
         #expect(flow.isAwaitingReport(request.id))
 
         // A second approve must NOT re-submit on-chain; it routes to retry-report.
         coordination.approveError = nil
-        let retry = await flow.approveRequest(request)
+        let retry = try await flow.approveRequest(request)
 
         #expect(retry.success)
         #expect(retry.hash == InboxFixtures.txHash)
@@ -243,7 +243,7 @@ struct ApprovalInboxFlowApproveTests {
 
     @Test("a fresh flow sharing DemoState never re-submits a confirmed-but-unreported escalation")
     @MainActor
-    func dedup_survivesFlowRebuild() async {
+    func dedup_survivesFlowRebuild() async throws {
         let args = InboxFixtures.transferArgs(
             from: InboxFixtures.smartAccount,
             to: InboxFixtures.recipientG,
@@ -260,7 +260,7 @@ struct ApprovalInboxFlowApproveTests {
         // First flow confirms on-chain but fails to report back, recording the
         // dedup entry on the shared DemoState.
         let flowA = InboxFixtures.makeFlow(coordination: coordination, contractCall: contractCall, state: state)
-        let first = await flowA.approveRequest(request)
+        let first = try await flowA.approveRequest(request)
         #expect(first.confirmedOnChain)
         #expect(contractCall.callCount == 1)
 
@@ -271,7 +271,7 @@ struct ApprovalInboxFlowApproveTests {
         let flowB = InboxFixtures.makeFlow(coordination: coordination, contractCall: contractCall, state: state)
         #expect(flowB.isAwaitingReport(request.id))
 
-        let retry = await flowB.approveRequest(request)
+        let retry = try await flowB.approveRequest(request)
         #expect(retry.success)
         #expect(retry.hash == InboxFixtures.txHash)
         #expect(contractCall.callCount == 1) // still only one on-chain submission
@@ -279,7 +279,7 @@ struct ApprovalInboxFlowApproveTests {
 
     @Test("retryReport treats a 409 (already resolved) as success")
     @MainActor
-    func retryReport_409_isSuccess() async {
+    func retryReport_409_isSuccess() async throws {
         let args = InboxFixtures.transferArgs(
             from: InboxFixtures.smartAccount,
             to: InboxFixtures.recipientG,
@@ -293,10 +293,10 @@ struct ApprovalInboxFlowApproveTests {
         contractCall.result = OZTransactionResult(success: true, hash: InboxFixtures.txHash, error: nil)
         let flow = InboxFixtures.makeFlow(coordination: coordination, contractCall: contractCall)
 
-        _ = await flow.approveRequest(request)
+        _ = try await flow.approveRequest(request)
         coordination.approveError = CoordinationError(message: "already resolved", statusCode: 409)
 
-        let retry = await flow.retryReport(request)
+        let retry = try await flow.retryReport(request)
 
         #expect(retry.success)
         #expect(retry.hash == InboxFixtures.txHash)
@@ -305,7 +305,7 @@ struct ApprovalInboxFlowApproveTests {
 
     @Test("a failed pre-submit status re-check fails closed and never submits on-chain")
     @MainActor
-    func getFailure_abortsBeforeSubmit() async {
+    func getFailure_abortsBeforeSubmit() async throws {
         let args = InboxFixtures.transferArgs(
             from: InboxFixtures.smartAccount,
             to: InboxFixtures.recipientG,
@@ -322,7 +322,7 @@ struct ApprovalInboxFlowApproveTests {
         contractCall.result = OZTransactionResult(success: true, hash: InboxFixtures.txHash, error: nil)
         let flow = InboxFixtures.makeFlow(coordination: coordination, contractCall: contractCall)
 
-        let result = await flow.approveRequest(request)
+        let result = try await flow.approveRequest(request)
 
         #expect(!result.success)
         #expect(result.error != nil)
@@ -341,18 +341,18 @@ struct ApprovalInboxFlowRejectTests {
 
     @Test("reject posts the trimmed note; whitespace-only is sent as no note")
     @MainActor
-    func reject_postsNote() async {
+    func reject_postsNote() async throws {
         let request = InboxFixtures.request(args: InboxFixtures.transferArgs(
             from: InboxFixtures.smartAccount, to: InboxFixtures.recipientG, amount: "1"
         ))
         let coordination = MockCoordinationClient()
         let flow = InboxFixtures.makeFlow(coordination: coordination, contractCall: nil)
 
-        let result = await flow.rejectRequest(request, note: "  not now  ")
+        let result = try await flow.rejectRequest(request, note: "  not now  ")
         #expect(result.success)
         #expect(coordination.rejectCalls.first?.note == "not now")
 
-        _ = await flow.rejectRequest(request, note: "   ")
+        _ = try await flow.rejectRequest(request, note: "   ")
         #expect(coordination.rejectCalls.last?.note == nil)
     }
 
@@ -417,7 +417,7 @@ struct ApprovalInboxFlowRejectTests {
 
     @Test("reject surfaces a coordination failure and reports it to the caller")
     @MainActor
-    func rejectFailure_surfacesError() async {
+    func rejectFailure_surfacesError() async throws {
         let request = InboxFixtures.request(args: InboxFixtures.transferArgs(
             from: InboxFixtures.smartAccount, to: InboxFixtures.recipientG, amount: "1"
         ))
@@ -425,7 +425,7 @@ struct ApprovalInboxFlowRejectTests {
         coordination.rejectError = CoordinationError(message: "reject failed", statusCode: 500)
         let flow = InboxFixtures.makeFlow(coordination: coordination, contractCall: nil)
 
-        let result = await flow.rejectRequest(request, note: "no")
+        let result = try await flow.rejectRequest(request, note: "no")
 
         // A failed reject must not be reported as success, and the attempt (with
         // the trimmed note) must still have reached the server.

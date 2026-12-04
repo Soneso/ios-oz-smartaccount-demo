@@ -80,3 +80,55 @@ struct AgentTests {
         }
     }
 }
+
+/// The kit configuration `Agent.makeKitConfig` builds from an `AgentConfig`:
+/// the accepted account builds in order and their digest schemes.
+@Suite("Agent.makeKitConfig")
+struct AgentKitConfigTests {
+
+    private let currentHash = "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
+    private let legacyHash = "86b49fe03f7df0ad1c2a28bd8361b923ab57096e09f397f92f0c00ae3bd06d28"
+
+    @Test("the default config accepts the current and the v0.7.0 build with its legacy digest")
+    func acceptsBothDemoBuilds() throws {
+        let config = try Agent.makeKitConfig(AgentConfig(), signerAdapter: AgentEd25519SignerAdapter())
+
+        #expect(config.acceptedWasmHashes == [currentHash, legacyHash])
+        #expect(config.authDigestSchemes == [legacyHash: .legacyConcat])
+    }
+
+    @Test("an uppercase configured v0.7.0 hash is not added a second time")
+    func uppercaseListedBuildIsNotPrepended() throws {
+        let config = try Agent.makeKitConfig(
+            AgentConfig(accountWasmHash: legacyHash.uppercased()),
+            signerAdapter: AgentEd25519SignerAdapter()
+        )
+
+        #expect(config.acceptedWasmHashes == [currentHash, legacyHash])
+    }
+
+    @Test("an uppercase configured build from the SDK table is prepended in lowercase")
+    func sdkKnownBuildIsPrepended() throws {
+        let knownHash = "203e2970d9fed24fb5fca2e0aeebb3c1e4648b76dd6601567178e6474c9fec6f"
+
+        let config = try Agent.makeKitConfig(
+            AgentConfig(accountWasmHash: knownHash.uppercased()),
+            signerAdapter: AgentEd25519SignerAdapter()
+        )
+
+        #expect(config.acceptedWasmHashes == [knownHash, currentHash, legacyHash])
+    }
+
+    @Test("a configured build without a digest scheme fails the configuration")
+    func unknownBuildRequiresDigestEntry() throws {
+        let unknownHash = String(repeating: "ab", count: 32)
+
+        let error = try #require(throws: SmartAccountConfigurationException.self) {
+            _ = try Agent.makeKitConfig(
+                AgentConfig(accountWasmHash: unknownHash),
+                signerAdapter: AgentEd25519SignerAdapter()
+            )
+        }
+        #expect(error.message.contains("authDigestSchemes"))
+    }
+}

@@ -11,17 +11,16 @@ import SwiftUI
 
 /// Main dashboard screen for iOS.
 ///
-/// Renders one of three state branches driven by `DemoState`:
+/// Renders one of two state branches driven by `DemoState`, which mirrors the
+/// kit's connection. The kit connects only to deployed wallets that run an
+/// accepted build; pending wallets are deployed from the creation result or
+/// from Pending Deployments on the Connect Wallet screen.
 ///
 /// - **Not Connected:** Shows a "No wallet connected" placeholder with
 ///   "Create Wallet" and "Connect Wallet" primary call-to-action buttons.
 ///   Balance, activity log, and navigation are hidden.
 ///
-/// - **Connected + Not Deployed:** Shows `WalletStatusCard` containing the
-///   contract address, credential ID, and an embedded `UndeployedWalletWarningCard`
-///   with a "Deploy Now" button. Also shows the `ActivityLogCard`.
-///
-/// - **Connected + Deployed:** Shows `WalletStatusCard` with contract address,
+/// - **Connected:** Shows `WalletStatusCard` with contract address,
 ///   credential ID, balance row, feature navigation grid, and the "Disconnect"
 ///   button. Also shows the `ActivityLogCard`.
 ///
@@ -172,7 +171,7 @@ struct MainScreen: View {
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Connected sections (deployed + not-deployed)
+    // MARK: - Connected sections
     // -------------------------------------------------------------------------
 
     @ViewBuilder
@@ -186,7 +185,6 @@ struct MainScreen: View {
             WalletStatusCard(
                 onRefresh: refreshBalances,
                 onDisconnect: disconnect,
-                onDeploy: deployPending,
                 snackbarMessage: $snackbarMessage
             ) {
                 navigationGrid.padding(.top, Self.navigationGridTopPadding)
@@ -211,7 +209,7 @@ struct MainScreen: View {
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Navigation Grid (injected into WalletStatusCard when deployed)
+    // MARK: - Navigation Grid (injected into WalletStatusCard)
     // -------------------------------------------------------------------------
 
     private var navigationGrid: some View {
@@ -223,7 +221,6 @@ struct MainScreen: View {
                     style: .primary,
                     route: .contextRules
                 )
-                .disabled(!demoState.isDeployed)
 
                 navigationButton(
                     title: "Transfer",
@@ -231,7 +228,6 @@ struct MainScreen: View {
                     style: .primary,
                     route: .transfer
                 )
-                .disabled(!demoState.isDeployed)
             }
 
             HStack(spacing: Tokens.insetPadding) {
@@ -241,7 +237,6 @@ struct MainScreen: View {
                     style: .primary,
                     route: .approve
                 )
-                .disabled(!demoState.isDeployed)
 
                 navigationButton(
                     title: "Account Signers",
@@ -249,7 +244,6 @@ struct MainScreen: View {
                     style: .primary,
                     route: .accountSigners
                 )
-                .disabled(!demoState.isDeployed)
             }
         }
     }
@@ -286,13 +280,9 @@ struct MainScreen: View {
         await resolvedFlow().refreshBalances()
     }
 
-    private func deployPending() async throws {
-        guard let credentialId = demoState.credentialId else { return }
-        try await resolvedFlow().deployPendingAndProvision(credentialId: credentialId)
-    }
-
     private func disconnect() async {
-        await resolvedFlow().disconnect()
+        // disconnect() throws only CancellationError; a cancelled disconnect ends silently.
+        try? await resolvedFlow().disconnect()
     }
 
     // -------------------------------------------------------------------------

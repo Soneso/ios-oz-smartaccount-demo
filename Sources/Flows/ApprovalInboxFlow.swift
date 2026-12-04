@@ -188,14 +188,17 @@ public struct RejectionResult: Sendable, Equatable {
 ///   on-chain amount) from the stored base64 `XdrSCVal` arguments that are
 ///   actually re-submitted, NOT from the server-supplied display-only `amount`.
 /// - ``approveRequest(_:)`` — rebuild the agent's EXACT call from the stored
-///   arguments and re-submit it under the user's Default rule (single-signer
-///   passkey path), then report the resulting transaction hash back.
+///   arguments, sign it with the owner's passkey and let the SDK select the
+///   authorizing context rule, then report the transaction hash back. If the
+///   selection fails (7003), the transaction is not submitted and the request
+///   stays pending.
 /// - ``retryReport(_:)`` — re-report a previously confirmed on-chain approval
 ///   whose report-back POST failed, WITHOUT re-submitting on-chain.
 /// - ``rejectRequest(_:note:)`` — decline the escalation with an optional note.
 ///
 /// The coordination client and the contract-call submission are both injected,
-/// so every path is unit-testable without a network or a live testnet.
+/// so every path is unit-testable without a network or a live testnet. Task
+/// cancellation propagates out of every action as `CancellationError`.
 @MainActor
 public final class ApprovalInboxFlow {
 
@@ -365,7 +368,10 @@ public final class ApprovalInboxFlow {
     /// that request is recorded and can never be re-submitted — a failed
     /// report-back returns ``ApprovalResult/confirmedOnChain`` true so the inbox
     /// offers ``retryReport(_:)`` instead of a second submit.
-    public func approveRequest(_ request: CoordinationRequest) async -> ApprovalResult {
+    ///
+    /// - Throws: `CancellationError` when the task is cancelled; the request
+    ///   stays pending, and a hash confirmed before the cancellation stays recorded.
+    public func approveRequest(_ request: CoordinationRequest) async throws -> ApprovalResult {
         guard !isApproving else {
             return ApprovalResult(success: false, error: "An approval is already in progress.")
         }
@@ -377,7 +383,7 @@ public final class ApprovalInboxFlow {
         // `DemoState`, so this guard trips even for a flow instance rebuilt after
         // navigation (a fresh inbox view) that never saw the original submission.
         if demoState.confirmedApprovalHash(requestId: request.id) != nil {
-            return await retryReport(request)
+            return try await retryReport(request)
         }
 
         guard let contractCall = contractCallProvider() else {
@@ -414,6 +420,8 @@ public final class ApprovalInboxFlow {
                 activityLog.info(message)
                 return ApprovalResult(success: false, error: message)
             }
+        } catch let error as CancellationError {
+            throw error
         } catch {
             let message = ActivityLogState.redact(actionableMessage(for: error))
             activityLog.error("Could not re-check the escalation before submitting: \(message)")
@@ -426,11 +434,15 @@ public final class ApprovalInboxFlow {
 
         let result: OZTransactionResult
         do {
-            result = try await contractCall.contractCall(
-                target: request.target,
-                targetFn: request.targetFn,
-                targetArgs: targetArgs
-            )
+            result = try await withReadableRuleErrors {
+                try await contractCall.contractCall(
+                    target: request.target,
+                    targetFn: request.targetFn,
+                    targetArgs: targetArgs
+                )
+            }
+        } catch let error as CancellationError {
+            throw error
         } catch {
             if isUserCancellation(error) {
                 activityLog.info("Passkey authentication cancelled")
@@ -465,7 +477,7 @@ public final class ApprovalInboxFlow {
         }
 
         // Step 5: report the confirmed hash back so the agent learns the outcome.
-        return await reportConfirmedApproval(id: request.id, hash: hash)
+        return try await reportConfirmedApproval(id: request.id, hash: hash)
     }
 
     /// Re-reports a previously confirmed on-chain approval WITHOUT re-submitting.
@@ -474,14 +486,17 @@ public final class ApprovalInboxFlow {
     /// confirmed the transaction on-chain but the report-back POST failed. Looks
     /// up the recorded hash and POSTs only `/requests/{id}/approve`. Never calls
     /// `contractCall`. A `409` (already resolved) is treated as success.
-    public func retryReport(_ request: CoordinationRequest) async -> ApprovalResult {
+    ///
+    /// - Throws: `CancellationError` when the task is cancelled; the recorded
+    ///   hash stays.
+    public func retryReport(_ request: CoordinationRequest) async throws -> ApprovalResult {
         guard let recordedHash = demoState.confirmedApprovalHash(requestId: request.id),
               recordedHash != Self.confirmedNoHashSentinel else {
             let message = "No confirmed transaction hash is available to report for this escalation."
             activityLog.error(message)
             return ApprovalResult(success: false, error: message)
         }
-        return await reportConfirmedApproval(id: request.id, hash: recordedHash)
+        return try await reportConfirmedApproval(id: request.id, hash: recordedHash)
     }
 
     /// Reports a confirmed on-chain `hash` back to the coordination server for
@@ -497,9 +512,12 @@ public final class ApprovalInboxFlow {
     /// - any other failure: returns ``ApprovalResult/confirmedOnChain`` true (the
     ///   transaction is on-chain) so the inbox offers a retry rather than a second
     ///   submit; the dedup entry is retained.
-    private func reportConfirmedApproval(id: String, hash: String) async -> ApprovalResult {
+    /// - task cancellation: `CancellationError` propagates; the dedup entry is retained.
+    private func reportConfirmedApproval(id: String, hash: String) async throws -> ApprovalResult {
         do {
             _ = try await coordination.approve(id, resultHash: hash)
+        } catch let error as CancellationError {
+            throw error
         } catch let error as CoordinationError where error.statusCode == 409 {
             // Already resolved server-side: the report is effectively complete.
             demoState.clearConfirmedApprovalHash(requestId: id)
@@ -542,7 +560,9 @@ public final class ApprovalInboxFlow {
     ///
     /// An empty or whitespace-only note is sent as no note. Returns a
     /// ``RejectionResult``; on failure ``RejectionResult/error`` is sanitised.
-    public func rejectRequest(_ request: CoordinationRequest, note: String?) async -> RejectionResult {
+    ///
+    /// - Throws: `CancellationError` when the task is cancelled.
+    public func rejectRequest(_ request: CoordinationRequest, note: String?) async throws -> RejectionResult {
         let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveNote = (trimmed?.isEmpty ?? true) ? nil : trimmed
         do {
@@ -551,6 +571,8 @@ public final class ApprovalInboxFlow {
                 "Rejected agent call \(request.targetFn) on \(truncateAddress(request.target))"
             )
             return RejectionResult(success: true)
+        } catch let error as CancellationError {
+            throw error
         } catch {
             let message = ActivityLogState.redact(actionableMessage(for: error))
             activityLog.error("Rejection failed: \(message)")

@@ -22,89 +22,55 @@ import AppKit
 // MARK: - MainScreenFlow.deployPendingAndProvision tests
 // ============================================================================
 
-/// Tests for `MainScreenFlow.deployPendingAndProvision(credentialId:)`.
-///
-/// These tests cover:
-/// - Early exit when no kit is present.
-/// - Success path: `DemoState.setDeployed(true)` and a success log entry.
-/// - Failure path: error logged at error level and rethrown.
+/// Tests for `MainScreenFlow.deployPendingAndProvision(credentialId:onProgress:)`,
+/// the Deploy Now entry point, with the fake kit of `MockConnectionOperations`.
 @Suite("MainScreenFlow: deployPendingAndProvision")
 struct MainScreenDeployPendingTests {
 
-    // -------------------------------------------------------------------------
-    // MARK: - Helpers
-    // -------------------------------------------------------------------------
-
-    /// Builds a minimal `OZSmartAccountKit` for tests that need one but will not
-    /// call `deployPendingCredential` over the network.
+    @Test("deployPendingAndProvision throws the kit-not-initialized error without a kit")
     @MainActor
-    private func makeKit() throws -> OZSmartAccountKit {
-        let config = try OZSmartAccountConfig(
-            rpcUrl: DemoConfig.rpcURL,
-            networkPassphrase: DemoConfig.networkPassphrase,
-            accountWasmHash: DemoConfig.accountWasmHash,
-            webauthnVerifierAddress: DemoConfig.webauthnVerifierAddress,
-            storage: OZInMemoryStorageAdapter()
-        )
-        return OZSmartAccountKit.create(config: config)
-    }
-
-    // -------------------------------------------------------------------------
-    // MARK: - Early exit — no kit
-    // -------------------------------------------------------------------------
-
-    @Test("deployPendingAndProvision exits early when kit is nil")
-    @MainActor
-    func deployExitsWhenKitIsNil() async {
+    func deployThrowsWhenKitIsNil() async {
         let state = DemoState()
-        state.setConnected(
-            contractId: "CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF",
-            credentialId: "dummyCred",
-            isDeployed: false
-        )
-        // Kit deliberately left nil.
         let log = ActivityLogState()
         let flow = MainScreenFlow(demoState: state, activityLog: log)
-        let entryCountBefore = log.entries.count
 
-        // Should not throw — exits silently when kit is nil.
-        await withCheckedContinuation { continuation in
-            Task {
-                try? await flow.deployPendingAndProvision(credentialId: "dummyCred")
-                continuation.resume()
-            }
+        let error = await #expect(throws: PlainError.self) {
+            _ = try await flow.deployPendingAndProvision(credentialId: "dummyCred")
         }
 
-        // No entries were added because the guard fires before any SDK call.
-        #expect(log.entries.count == entryCountBefore)
-        // isDeployed unchanged.
-        #expect(!state.isDeployed)
+        #expect(error?.errorDescription == "Kit not initialized.")
+        #expect(log.entries.isEmpty)
+        #expect(!state.isConnected)
     }
 
-    // -------------------------------------------------------------------------
-    // MARK: - Kit present — logs before attempting network call
-    // -------------------------------------------------------------------------
-
-    @Test("deployPendingAndProvision logs an info entry when kit is present")
+    @Test("Deploy Now connects the deployed wallet, reads its XLM balance and reports progress")
     @MainActor
-    func deployLogsInfoWhenKitPresent() async throws {
-        let state = DemoState()
-        state.setConnected(
-            contractId: "CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF",
-            credentialId: "dummyCred",
-            isDeployed: false
-        )
-        let kit = try makeKit()
-        state.setKit(kit)
+    func deploySucceeds() async throws {
+        let ops = MockConnectionOperations()
+        ops.deployResult = WalletConnectionFixtures.makeDeployPendingResult()
+        ops.connectionAfterDeploy = WalletConnectionFixtures.connection()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        var progress: [String] = []
 
-        let log = ActivityLogState()
-        let flow = MainScreenFlow(demoState: state, activityLog: log)
+        let deployment = try await deps.mainFlow.deployPendingAndProvision(
+            credentialId: WalletConnectionFixtures.credentialId
+        ) { progress.append($0) }
 
-        // The network call will fail (no live testnet), but we only care that
-        // the flow appended at least one log entry before failing.
-        try? await flow.deployPendingAndProvision(credentialId: "dummyCred")
-
-        #expect(!log.entries.isEmpty)
+        #expect(deployment == DeploymentResult(
+            success: true,
+            deploymentConfirmed: true,
+            xlmBalance: "100.0",
+            demoTokenBalance: nil,
+            transactionHash: "abc123txhash",
+            error: nil
+        ))
+        #expect(progress == ["Deploying contract..."])
+        #expect(ops.lastDeployCredentialId == WalletConnectionFixtures.credentialId)
+        #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
+        #expect(deps.state.xlmBalance == "100.0")
+        #expect(deps.log.entries.contains {
+            $0.level == .info && $0.message.hasPrefix("Deploying pending contract for credential")
+        })
     }
 }
 
@@ -242,89 +208,6 @@ struct SnackbarMessageTests {
 }
 
 // ============================================================================
-// MARK: - DemoState: state-branch logic
-// ============================================================================
-
-/// Tests for the three-branch state logic on `DemoState` that drives the
-/// main screen's rendering branches.
-@MainActor
-@Suite("DemoState: main screen state branches")
-struct DemoStateStateBranchTests {
-
-    @Test("Not connected: isConnected is false, isDeployed is false")
-    func notConnectedBranch() {
-        let state = DemoState()
-        #expect(!state.isConnected)
-        #expect(!state.isDeployed)
-        #expect(state.contractId == nil)
-        #expect(state.credentialId == nil)
-    }
-
-    @Test("Connected + not deployed: isConnected true, isDeployed false")
-    func connectedNotDeployedBranch() {
-        let state = DemoState()
-        state.setConnected(
-            contractId: "CONTRACT123",
-            credentialId: "CRED456",
-            isDeployed: false
-        )
-        #expect(state.isConnected)
-        #expect(!state.isDeployed)
-        #expect(state.contractId == "CONTRACT123")
-        #expect(state.credentialId == "CRED456")
-    }
-
-    @Test("Connected + deployed: isConnected true, isDeployed true")
-    func connectedDeployedBranch() {
-        let state = DemoState()
-        state.setConnected(
-            contractId: "CONTRACT123",
-            credentialId: "CRED456",
-            isDeployed: true
-        )
-        #expect(state.isConnected)
-        #expect(state.isDeployed)
-    }
-
-    @Test("setDeployed transitions from not-deployed to deployed")
-    func setDeployedTransition() {
-        let state = DemoState()
-        state.setConnected(
-            contractId: "CONTRACT123",
-            credentialId: "CRED456",
-            isDeployed: false
-        )
-        #expect(!state.isDeployed)
-        state.setDeployed(true)
-        #expect(state.isDeployed)
-        // contractId and credentialId survive the transition.
-        #expect(state.contractId == "CONTRACT123")
-        #expect(state.credentialId == "CRED456")
-    }
-
-    @Test("setDeployed is a no-op when disconnected")
-    func setDeployedNoOpWhenDisconnected() {
-        let state = DemoState()
-        state.setDeployed(true)
-        #expect(!state.isConnected)
-        #expect(!state.isDeployed)
-    }
-
-    @Test("setDisconnected clears connection state and deployed flag")
-    func setDisconnectedClearsConnectionState() {
-        let state = DemoState()
-        state.setConnected(
-            contractId: "CONTRACT123",
-            credentialId: "CRED456",
-            isDeployed: true
-        )
-        state.setDisconnected()
-        #expect(!state.isConnected)
-        #expect(!state.isDeployed)
-    }
-}
-
-// ============================================================================
 // MARK: - ActivityLogState: clear() and count display
 // ============================================================================
 
@@ -427,61 +310,36 @@ struct CopyContractAddressSnackbarTests {
 // MARK: - deployPendingAndProvision failure path
 // ============================================================================
 
-/// Tests that `MainScreenFlow.deployPendingAndProvision` logs an error and
-/// rethrows when the SDK call fails.
-///
-/// We use a live kit pointing at the real RPC endpoint; the credentialId
-/// supplied is intentionally invalid so the RPC returns an error. This is
-/// deliberately a unit-level exercise of the error-routing logic, not a
-/// network integration test (the RPC call fails quickly with a 4xx / parse
-/// error rather than requiring testnet funds or a valid passkey assertion).
+/// Tests that `MainScreenFlow.deployPendingAndProvision` returns a failed
+/// result and logs the failure once when the deployment fails before the kit
+/// connected the wallet.
 @Suite("MainScreenFlow: deployPendingAndProvision failure path")
 struct DeployPendingFailurePathTests {
 
-    @Test("deployPendingAndProvision logs error and rethrows on SDK failure")
+    @Test("deployPendingAndProvision returns the failed result and logs 'Deploy failed:' once")
     @MainActor
-    func deployLogsErrorAndRethrowsOnFailure() async throws {
-        // Arrange: valid kit config but an obviously invalid credentialId so
-        // the SDK call fails without a live passkey assertion.
-        let state = DemoState()
-        state.setConnected(
-            contractId: "CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF",
-            credentialId: "invalid-cred",
-            isDeployed: false
+    func deployReturnsFailedResultAndLogsOnce() async throws {
+        let ops = MockConnectionOperations()
+        ops.deployError = ReferenceError("simulation failed")
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+
+        let deployment = try await deps.mainFlow.deployPendingAndProvision(
+            credentialId: WalletConnectionFixtures.credentialId
         )
-        let config = try OZSmartAccountConfig(
-            rpcUrl: DemoConfig.rpcURL,
-            networkPassphrase: DemoConfig.networkPassphrase,
-            accountWasmHash: DemoConfig.accountWasmHash,
-            webauthnVerifierAddress: DemoConfig.webauthnVerifierAddress,
-            storage: OZInMemoryStorageAdapter()
-        )
-        let kit = OZSmartAccountKit.create(config: config)
-        state.setKit(kit)
 
-        let log = ActivityLogState()
-        let flow = MainScreenFlow(demoState: state, activityLog: log)
-
-        var didThrow = false
-        do {
-            try await flow.deployPendingAndProvision(credentialId: "invalid-cred")
-        } catch {
-            didThrow = true
-        }
-
-        // (a) The error must have been rethrown.
-        #expect(didThrow, "deployPendingAndProvision must rethrow SDK errors")
-
-        // (b) An .error-level entry must exist in the activity log.
-        let errorEntries = log.entries.filter { $0.level == .error }
-        #expect(!errorEntries.isEmpty, "Expected at least one error log entry after deploy failure")
-
-        // (c) The error entry must use the 'Deploy failed:' prefix.
-        let hasDeployFailedEntry = errorEntries.contains { $0.message.hasPrefix("Deploy failed:") }
-        #expect(hasDeployFailedEntry, "Error entry must start with 'Deploy failed:'")
-
-        // (d) isDeployed must remain false after the failure.
-        #expect(!state.isDeployed, "isDeployed must stay false after a failed deploy")
+        #expect(deployment == DeploymentResult(
+            success: false,
+            deploymentConfirmed: false,
+            xlmBalance: "0.0",
+            demoTokenBalance: nil,
+            transactionHash: nil,
+            error: "simulation failed"
+        ))
+        #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [
+            "Deploy failed: simulation failed"
+        ])
+        #expect(!deps.state.isConnected)
+        #expect(deps.balances.reads.isEmpty)
     }
 }
 

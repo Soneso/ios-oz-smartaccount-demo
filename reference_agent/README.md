@@ -20,9 +20,9 @@ Given an existing smart account and its own delegated Ed25519 key, the agent:
    rejection it parses the on-chain contract error code (`#<digits>`) and
    matches it against `OZContractErrorCodes`.
 5. Escalates a rejection to the coordination server, then polls until the user
-   resolves it. The agent does **not** re-submit on approval — the mobile app
-   re-submits the call under the Default rule; the agent only learns the
-   outcome by polling.
+   resolves it. The agent does **not** re-submit on approval: the mobile app
+   re-submits the call with the owner's passkey and the SDK selects the
+   authorizing context rule; the agent only learns the outcome by polling.
 
 ## Run mechanism
 
@@ -111,6 +111,13 @@ defaults.
 | `pollIntervalSeconds` | `AGENT_POLL_INTERVAL_SECONDS` | `3` |
 | `pollMaxAttempts` | `AGENT_POLL_MAX_ATTEMPTS` | `40` |
 
+The agent accepts the account builds in `AgentDefaults.acceptedWasmHashes`:
+the current `c514d35e…` (v0.8.0, PREIMAGE_V1) and `86b49fe0…` (v0.7.0,
+LEGACY_CONCAT through `AgentDefaults.authDigestSchemes`). A configured
+`accountWasmHash` that is not in that list is added to it. A build outside the
+SDK's digest table needs an entry in `AgentDefaults.authDigestSchemes`;
+otherwise kit construction fails with the SDK's configuration message.
+
 The known testnet policy contract addresses of OZ stellar-contracts v0.8.0
 (threshold, spending-limit, weighted-threshold) are available as
 `AgentDefaults.knownPolicies` for operators
@@ -152,12 +159,16 @@ All `/requests*` calls send `Authorization: Bearer <coordinationToken>`. See
 The run returns a terminal `AgentResult`:
 
 - `.callSucceeded(hash)` — confirmed on-chain; no escalation.
-- `.callFailed(message)` — non-policy failure (e.g. network); not escalated.
+- `.callFailed(message)`: non-policy failure (e.g. network), or a rule or
+  code refusal during the scoped call; not escalated.
 - `.escalationApproved(requestId, resultHash, errorCode)` — user approved; the
-  mobile app re-submitted under the Default rule.
+  app signed with the owner's passkey and the SDK selected the rule.
 - `.escalationRejected(requestId, errorCode, note)` — user declined.
 - `.escalationPending(requestId, errorCode, attempts)` — no resolution within
   the poll budget.
+
+A refused account build (`SmartAccountWalletException.CodeNotAccepted`, 2005)
+stops the connection and aborts the run without escalation.
 
 ## Architecture
 

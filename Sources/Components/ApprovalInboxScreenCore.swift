@@ -17,9 +17,10 @@ import SwiftUI
 /// shows the smart account, target contract, function, the decoded rejection
 /// reason, and — as the authoritative consent data — the recipient and on-chain
 /// amount DECODED from the call arguments that actually execute (never the
-/// server-supplied display amount). Approving rebuilds the agent's exact call
-/// and re-submits it under the user's Default rule (single-signer passkey), then
-/// reports the resulting transaction hash back.
+/// server-supplied display amount). Approving rebuilds the agent's exact call,
+/// signs it with the owner's passkey under the context rule the SDK selects,
+/// and reports the transaction hash back. When the SDK cannot select one rule
+/// (7003), nothing is submitted and the request stays pending.
 ///
 /// All SDK and HTTP interactions are delegated to ``ApprovalInboxFlow``. This
 /// view never references SDK kit classes or the HTTP client directly.
@@ -129,9 +130,10 @@ public struct ApprovalInboxScreenCore: View {
                 SectionHeader(title: "Agent Escalations")
                 Text(
                     "Calls the agent attempted that its on-chain policy rejected. Approving " +
-                    "re-submits the exact call under your Default rule (single-signer passkey); " +
-                    "rejecting declines it. The recipient and amount shown are decoded from the " +
-                    "call that executes."
+                    "signs the exact call with your passkey under the rule the SDK selects; " +
+                    "if no single rule applies, nothing is submitted and the request stays " +
+                    "pending. Rejecting declines it. The recipient and amount shown are " +
+                    "decoded from the call that executes."
                 )
                 .font(Typography.secondary)
                 .foregroundStyle(.secondary)
@@ -308,8 +310,9 @@ public struct ApprovalInboxScreenCore: View {
     private func approve(_ request: CoordinationRequest) async {
         guard !actionInFlight else { showSnack("Another approval is in progress."); return }
         beginAction(request.id)
-        let result = await resolvedFlow().approveRequest(request)
-        endAction(request.id)
+        defer { endAction(request.id) }
+        // approveRequest throws only CancellationError; a cancelled approval ends silently.
+        guard let result = try? await resolvedFlow().approveRequest(request) else { return }
         if result.success {
             recordApproved(request, hash: result.hash ?? "")
             removeResolved(request.id)
@@ -342,8 +345,9 @@ public struct ApprovalInboxScreenCore: View {
     private func retryReport(_ request: CoordinationRequest) async {
         guard !actionInFlight else { showSnack("Another approval is in progress."); return }
         beginAction(request.id)
-        let result = await resolvedFlow().retryReport(request)
-        endAction(request.id)
+        defer { endAction(request.id) }
+        // retryReport throws only CancellationError; a cancelled report ends silently.
+        guard let result = try? await resolvedFlow().retryReport(request) else { return }
         if result.success {
             recordApproved(request, hash: result.hash ?? "")
             removeResolved(request.id)
@@ -356,8 +360,9 @@ public struct ApprovalInboxScreenCore: View {
     private func reject(_ request: CoordinationRequest, note: String) async {
         guard !actionInFlight else { showSnack("Another approval is in progress."); return }
         beginAction(request.id)
-        let result = await resolvedFlow().rejectRequest(request, note: note)
-        endAction(request.id)
+        defer { endAction(request.id) }
+        // rejectRequest throws only CancellationError; a cancelled rejection ends silently.
+        guard let result = try? await resolvedFlow().rejectRequest(request, note: note) else { return }
         if result.success {
             removeResolved(request.id)
             showSnack("Rejected.")

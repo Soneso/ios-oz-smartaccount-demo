@@ -160,7 +160,7 @@ extension ContextRuleBuilderCore {
         }
 
         // Multi-signer decision: a context-rule edit is an admin operation
-        // authorized by the wallet's signer set (the default rule governs it),
+        // authorized by the wallet's signer set (the SDK selects the authorizing rule),
         // not by the signers of the rule being edited. Gate on the same
         // all-rules signer list create mode uses; the edit picker sheet
         // already offers that list.

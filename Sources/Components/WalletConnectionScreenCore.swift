@@ -84,9 +84,18 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
     /// Per-credential inline errors keyed by credential ID.
     @State private var pendingErrors: [String: String] = [:]
 
-    /// Whether any pending-section action is in-flight. Controls per-card
-    /// button disabled state so two cards cannot act simultaneously.
-    @State private var isPendingActionActive: Bool = false
+    /// The pending-section action in flight, or `nil` when idle.
+    @State private var pendingAction: PendingAction?
+
+    /// Progress text of the running retry; `nil` shows the "Deploying..." fallback.
+    @State private var retryProgress: String?
+
+    /// `true` while any connect, retry or delete action runs; all of them are
+    /// gated together because each one can change the connection or the
+    /// pending list.
+    private var isAnyActionActive: Bool {
+        activeConnection != nil || pendingAction != nil
+    }
 
     // -------------------------------------------------------------------------
     // MARK: - Ambiguous picker
@@ -172,7 +181,8 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
             Text(
                 "Restores the last connected session if available. " +
                 "If no session exists, triggers passkey authentication " +
-                "and tries to resolve the contract address automatically via indexer."
+                "and resolves the contract address. Every connect, including restore, " +
+                "verifies deployment and accepted code."
             )
             .font(Typography.body)
             .foregroundStyle(.secondary)
@@ -266,7 +276,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
                 .onChange(of: contractAddressInput) { _ in
                     addressError = nil
                 }
-                .disabled(activeConnection != nil)
+                .disabled(isAnyActionActive)
 
             LoadingButton("Connect", loadingLabel: "Connecting...") {
                 try await launchAddressConnect()
@@ -307,10 +317,17 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
             .foregroundStyle(.secondary)
 
             ForEach(pendingCredentials, id: \.credentialId) { credential in
+                let isRetrying = pendingAction == .retry(credentialId: credential.credentialId)
                 PendingCredentialCard(
                     credential: credential,
                     inlineError: pendingErrors[credential.credentialId],
-                    isAnyActionActive: isPendingActionActive,
+                    isAnyActionActive: isAnyActionActive,
+                    showsRetry: PendingCredentialCard.showsRetry(
+                        credentialId: credential.credentialId,
+                        isRetrying: isRetrying,
+                        connectedCredentialId: demoState.credentialId
+                    ),
+                    retryProgress: isRetrying ? $retryProgress : nil,
                     onRetry: { await handlePendingRetry(credential: credential) },
                     onDelete: { await handlePendingDelete(credential: credential) }
                 )
@@ -378,6 +395,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
 
     @MainActor
     private func launchAutoConnect() async throws {
+        guard !isAnyActionActive else { return }
         clearErrors()
         activeConnection = .auto
         defer { activeConnection = nil }
@@ -387,6 +405,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
 
     @MainActor
     private func launchIndexerConnect() async throws {
+        guard !isAnyActionActive else { return }
         clearErrors()
         activeConnection = .indexer
         defer { activeConnection = nil }
@@ -398,6 +417,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
 
     @MainActor
     private func launchAddressConnect() async throws {
+        guard !isAnyActionActive else { return }
         clearErrors()
         activeConnection = .address
         defer { activeConnection = nil }
@@ -417,6 +437,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
         contractAddress: String,
         originatingSection: ConnectionSection
     ) {
+        guard !isAnyActionActive else { return }
         clearErrors()
         activeConnection = originatingSection
         let setError = errorForSection(originatingSection)
@@ -442,15 +463,34 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
     // MARK: - Pending actions
     // -------------------------------------------------------------------------
 
+    /// Retries the deployment of `credential`.
+    ///
+    /// A deployment returns to the main screen. A failed result keeps its row
+    /// and shows the message the flow logged: a confirmed deployment with a
+    /// later failure verbatim, with the row's Retry hidden once the credential
+    /// is connected. A cancelled retry ends silently.
     @MainActor
     private func handlePendingRetry(credential: PendingCredentialInfo) async {
-        isPendingActionActive = true
+        guard !isAnyActionActive else { return }
+        pendingAction = .retry(credentialId: credential.credentialId)
+        retryProgress = nil
         pendingErrors.removeValue(forKey: credential.credentialId)
-        defer { isPendingActionActive = false }
+        defer {
+            pendingAction = nil
+            retryProgress = nil
+        }
         do {
-            _ = try await resolvedFlow().retryPendingDeploy(credentialId: credential.credentialId)
-            await loadPending()
-            onDismiss()
+            let deployment = try await resolvedFlow().retryPendingDeploy(
+                credentialId: credential.credentialId
+            ) { retryProgress = $0 }
+            if deployment.success {
+                await loadPending()
+                onDismiss()
+            } else {
+                pendingErrors[credential.credentialId] = deployment.error
+            }
+        } catch is CancellationError {
+            return
         } catch {
             let message = ActivityLogState.redact(actionableMessage(for: error))
             pendingErrors[credential.credentialId] = message
@@ -460,9 +500,10 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
 
     @MainActor
     private func handlePendingDelete(credential: PendingCredentialInfo) async {
-        isPendingActionActive = true
+        guard !isAnyActionActive else { return }
+        pendingAction = .delete
         pendingErrors.removeValue(forKey: credential.credentialId)
-        defer { isPendingActionActive = false }
+        defer { pendingAction = nil }
         let success = await resolvedFlow().deletePendingCredential(credentialId: credential.credentialId)
         if success {
             await loadPending()
@@ -496,6 +537,9 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
     }
 
     private func handleConnectionError(_ error: Error, _ setError: (String) -> Void) {
+        if error is CancellationError {
+            return
+        }
         if isUserCancellation(error) {
             activityLog.info("Passkey authentication cancelled")
         } else {
@@ -524,6 +568,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
 
     private func buttonsDisabled(section: ConnectionSection) -> Bool {
         guard demoState.kit != nil else { return true }
+        guard pendingAction == nil else { return true }
         return activeConnection.map { $0 != section } ?? false
     }
 
@@ -542,14 +587,13 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
         case .auto:    return { autoError = $0 }
         case .indexer: return { indexerError = $0 }
         case .address: return { addressError = $0 }
-        case .pending: return { _ in }
         }
     }
 
     private func disabledHint(section: ConnectionSection) -> String {
         guard demoState.kit != nil else { return "Kit not initialized yet." }
-        guard let active = activeConnection, active != section else { return "" }
-        return "Disabled, another connection in progress."
+        guard buttonsDisabled(section: section) else { return "" }
+        return "Disabled, another action in progress."
     }
 
     // -------------------------------------------------------------------------
@@ -605,6 +649,17 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
     private static let bannerRowVerticalPadding: CGFloat = 4
     private static let cardRowVerticalPadding: CGFloat = 6
     #endif
+}
+
+// ============================================================================
+// MARK: - PendingAction
+// ============================================================================
+
+/// A pending-section action in flight; a retry names its credential so only
+/// that row shows deployment progress.
+enum PendingAction: Equatable {
+    case retry(credentialId: String)
+    case delete
 }
 
 // ============================================================================

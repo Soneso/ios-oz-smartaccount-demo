@@ -29,12 +29,15 @@ import stellarsdk
 /// init is already in flight returns immediately.
 ///
 /// Failure modes (per method):
-/// - `initializeKit()` — logs to the activity log at error level; never
+/// - `initializeKit()`: logs to the activity log at error level; never
 ///   propagates the error out to the caller (the screen observes the activity log).
-/// - `refreshBalances()` — catches all errors and logs them; never propagates;
-///   stale balance labels remain visible while the error is shown in the log.
-/// - `disconnect()` — best-effort; errors during SDK teardown are logged but
-///   the demo state is always cleared regardless (so the user is never stuck).
+/// - `refreshBalances()`: logs each failed balance read and keeps the previous
+///   label; a cancelled refresh ends silently.
+/// - `disconnect()`: logs SDK teardown errors and mirrors whatever connection
+///   the kit still reports; only task cancellation propagates.
+/// - `deployPendingAndProvision(credentialId:onProgress:)`: returns a
+///   ``DeploymentResult`` for every deployment outcome and throws only when
+///   no kit exists or the task is cancelled; see `runPendingDeployment`.
 @MainActor
 public final class MainScreenFlow {
 
@@ -43,29 +46,27 @@ public final class MainScreenFlow {
     // -------------------------------------------------------------------------
 
     /// Shared observable demo state read and mutated by this flow.
-    private let demoState: DemoState
+    let demoState: DemoState
 
     /// Shared append-only activity log.
-    private let activityLog: ActivityLogState
+    let activityLog: ActivityLogState
 
-    /// Optional service used by `deployPendingAndProvision(credentialId:)` to
-    /// deploy and mint the DEMO token after the smart-account contract is
-    /// deployed.
+    /// Optional service that deploys the DEMO token and mints it to a freshly
+    /// deployed wallet.
     ///
-    /// When `nil`, the Deploy Now path completes XLM funding (via the SDK's
-    /// `autoFund` flow) but skips the DEMO token deploy + mint. Tests typically
-    /// leave this `nil`; production screens construct it via
-    /// `makeDemoTokenService(activityLog:)` so all deploy entry points operate
-    /// on a single service configuration.
-    private let _demoTokenService: (any DemoTokenServiceType)?
+    /// When `nil`, a pending deployment completes XLM funding (via the SDK's
+    /// `autoFund` flow) but skips the DEMO token deploy + mint. Production
+    /// screens construct it via `makeDemoTokenService(activityLog:)` so every
+    /// deploy entry point operates on a single service configuration.
+    let demoTokenService: (any DemoTokenServiceType)?
 
-    /// Exposes the injected token service so other flows can share the same
-    /// instance.
-    ///
-    /// `WalletConnectionFlow.retryPendingDeploy` reads this getter via its
-    /// injected `mainScreenFlow` so the retry path provisions DEMO tokens
-    /// through the same service used by the Deploy Now path.
-    public var demoTokenService: (any DemoTokenServiceType)? { _demoTokenService }
+    /// SDK calls through which this flow changes the kit connection; `nil` in
+    /// production, where the flow calls the kit held by `demoState`.
+    private let kitCalls: KitConnectionCalls?
+
+    /// Reads a token balance; shared by the balance refresh and both deployment
+    /// entry points.
+    let fetchBalance: TokenBalanceFetcher
 
     // -------------------------------------------------------------------------
     // MARK: - Re-entrancy guard
@@ -91,18 +92,28 @@ public final class MainScreenFlow {
     ///   - demoState: The shared observable demo state.
     ///   - activityLog: The shared activity log.
     ///   - demoTokenService: Optional shared DEMO token service. When non-nil,
-    ///     `deployPendingAndProvision(credentialId:)` deploys and mints the
-    ///     DEMO token after the smart-account contract is deployed so the
-    ///     Deploy Now path lands the user in the same end state as the
-    ///     auto-deploy creation path. When `nil`, that step is skipped.
+    ///     a pending deployment deploys and mints the DEMO token after the
+    ///     smart-account contract is deployed so it lands the user in the same
+    ///     end state as the auto-deploy creation path. When `nil`, that step is
+    ///     skipped.
+    ///   - kitCalls: Fakes for the connection-changing SDK calls and the
+    ///     connection read; `nil` uses the kit held by `demoState`.
+    ///   - fetchBalance: Reads a token balance; defaults to
+    ///     `SACBalanceFetcher.fetchBalance(contract:account:)`.
     public init(
         demoState: DemoState,
         activityLog: ActivityLogState,
-        demoTokenService: (any DemoTokenServiceType)? = nil
+        demoTokenService: (any DemoTokenServiceType)? = nil,
+        kitCalls: KitConnectionCalls? = nil,
+        fetchBalance: @escaping TokenBalanceFetcher = { contract, account in
+            try await SACBalanceFetcher.fetchBalance(contract: contract, account: account)
+        }
     ) {
         self.demoState = demoState
         self.activityLog = activityLog
-        self._demoTokenService = demoTokenService
+        self.demoTokenService = demoTokenService
+        self.kitCalls = kitCalls
+        self.fetchBalance = fetchBalance
     }
 
     // -------------------------------------------------------------------------
@@ -214,147 +225,148 @@ public final class MainScreenFlow {
     /// alongside the XLM balance in `DemoState`.
     ///
     /// Errors:
-    /// Balance fetch errors are caught, logged to the activity log at `.error`
-    /// level, and never re-thrown. Stale balance labels remain visible. An
-    /// error here is not fatal to the session.
+    /// Each failed balance read is logged to the activity log at `.error` level
+    /// and its stale label remains visible; an error here is not fatal to the
+    /// session. A cancelled refresh ends silently.
     public func refreshBalances() async {
-        guard demoState.isConnected, let contractId = demoState.contractId else { return }
+        // updateBalances throws only CancellationError, which ends this refresh.
+        try? await updateBalances()
+    }
+
+    /// Refreshes both balances like ``refreshBalances()`` but propagates task
+    /// cancellation, so lifecycle flows stop at once instead of continuing.
+    ///
+    /// - Throws: `CancellationError` only; every other failure is logged.
+    func updateBalances() async throws {
+        guard let contractId = demoState.contractId else { return }
 
         activityLog.info("Refreshing balances…")
 
-        do {
-            let xlm = try await fetchTokenBalance(
-                contractAddress: DemoConfig.nativeTokenContract,
-                accountAddress: contractId
-            )
+        if let xlm = try await readLoggedBalance(contract: DemoConfig.nativeTokenContract, account: contractId) {
             demoState.setXlmBalance(formatBaseUnitsAsDecimal(xlm))
+        }
+        try await updateDemoTokenBalance()
+
+        activityLog.info("Balances refreshed.")
+    }
+
+    /// Reads the DEMO token balance of the connected wallet into `DemoState`.
+    ///
+    /// Skipped when no wallet is connected or no DEMO token is known. A failed
+    /// read is logged and leaves the shown balance unchanged.
+    ///
+    /// - Throws: `CancellationError` only.
+    func updateDemoTokenBalance() async throws {
+        guard let contractId = demoState.contractId,
+              let demoContractId = demoState.demoTokenContractId else { return }
+        if let demo = try await readLoggedBalance(contract: demoContractId, account: contractId) {
+            demoState.setDemoTokenBalance(formatSmallestUnitsAsDecimal(demo))
+        }
+    }
+
+    /// Reads the XLM balance of `contractId` as a display string.
+    ///
+    /// - Throws: Any balance-fetch error, so the caller decides whether it is fatal.
+    func fetchXlmBalance(for contractId: String) async throws -> String {
+        formatBaseUnitsAsDecimal(try await fetchBalance(DemoConfig.nativeTokenContract, contractId))
+    }
+
+    /// Reads one balance, logging a failure and returning `nil` for it.
+    ///
+    /// - Throws: `CancellationError` only.
+    private func readLoggedBalance(contract: String, account: String) async throws -> Int128? {
+        do {
+            return try await fetchBalance(contract, account)
+        } catch let error as CancellationError {
+            throw error
         } catch {
             let message = ActivityLogState.redact(actionableMessage(for: error))
             activityLog.error("Failed to refresh balance: \(message)")
+            return nil
         }
-
-        if let demoContractId = demoState.demoTokenContractId {
-            do {
-                let demo = try await fetchTokenBalance(
-                    contractAddress: demoContractId,
-                    accountAddress: contractId
-                )
-                demoState.setDemoTokenBalance(formatSmallestUnitsAsDecimal(demo))
-            } catch {
-                let message = ActivityLogState.redact(actionableMessage(for: error))
-                activityLog.error("Failed to refresh balance: \(message)")
-            }
-        }
-
-        activityLog.info("Balances refreshed.")
     }
 
     // -------------------------------------------------------------------------
     // MARK: - Disconnect
     // -------------------------------------------------------------------------
 
-    /// Disconnects the current session and clears all state.
+    /// Ends the kit session and mirrors the kit's connection.
     ///
-    /// Clears the kit's stored session and toggles connection state. The kit
-    /// instance, external signer manager and event subscription remain alive
-    /// so the next connect flow (Auto Connect, indexer, or address) can run
-    /// without re-initialising the SDK.
+    /// The kit instance, external signer manager and event subscription remain
+    /// alive so the next connect flow (Auto Connect, indexer, or address) can
+    /// run without re-initialising the SDK.
     ///
-    /// SDK teardown errors are caught and logged; connection state is cleared
-    /// regardless so the user is never stuck in a partially-connected state.
-    public func disconnect() async {
-        if let kit = demoState.kit {
+    /// A teardown error is logged, and `DemoState` shows whatever connection the
+    /// kit still reports, so the screen never claims a disconnect the kit did
+    /// not perform.
+    ///
+    /// - Throws: `CancellationError` when the task is cancelled; `DemoState` is
+    ///   reconciled first.
+    public func disconnect() async throws {
+        let calls = connectionCalls
+        try await demoState.connectionFlowLock.withLock {
             do {
-                try await kit.disconnect()
+                try await demoState.reconcilingConnection(read: calls.readConnection) {
+                    try await calls.disconnect()
+                }
+            } catch let error as CancellationError {
+                throw error
             } catch {
                 activityLog.error("Disconnect failed: \(ActivityLogState.redact(actionableMessage(for: error)))")
             }
+            if !demoState.isConnected {
+                activityLog.info("Wallet disconnected.")
+            }
         }
-
-        demoState.setDisconnected()
-        activityLog.info("Wallet disconnected.")
     }
 
     // -------------------------------------------------------------------------
     // MARK: - Deploy pending
     // -------------------------------------------------------------------------
 
-    /// Deploys a pending smart account contract for the given credential and
-    /// updates the connection state to deployed.
+    /// Deploys the pending smart account of `credentialId` and provisions it.
     ///
-    /// Triggered by the "Deploy Now" button on the main screen's undeployed
-    /// wallet warning card, and by `UndeployedResultCard` when the user taps
-    /// "Deploy Now" on the wallet creation result screen.
+    /// Triggered by "Deploy Now" on the wallet creation result card. Runs the
+    /// deployment shared with the Pending Deployments retry; see
+    /// `runPendingDeployment`.
     ///
-    /// On success the wallet is funded with XLM (via the SDK's `autoFund` flow
-    /// against `DemoConfig.nativeTokenContract`) and, when a `demoTokenService`
-    /// is wired, the DEMO token is deployed and minted to the new wallet. Both
-    /// balances are refreshed so the wallet status card populates immediately.
-    /// Mint failure is non-fatal — the deploy success is preserved.
-    ///
-    /// On success:
-    /// - `DemoState.setConnected(_:isDeployed: true)` marks the wallet as deployed.
-    /// - `refreshBalances()` is called so the XLM balance populates.
-    /// - `provisionDemoTokens(...)` is invoked so the DEMO contract id is
-    ///   recorded in `DemoState` and the DEMO balance label populates.
-    /// - Success entries are appended to the activity log.
-    ///
-    /// On deploy failure:
-    /// - The error is logged at error level.
-    /// - The error is rethrown so the call site (the "Deploy Now" button) can
-    ///   display an inline error message.
-    ///
-    /// - Parameter credentialId: The base64URL credential ID of the pending
-    ///   credential to deploy.
-    /// - Returns: The transaction hash of the deploy transaction, or `nil` when
-    ///   `autoSubmit` was `false` (always `true` here).
-    @discardableResult
-    public func deployPendingAndProvision(credentialId: String) async throws -> String? {
-        guard let kit = demoState.kit else { return nil }
-
-        activityLog.info("Deploying pending contract for credential \(ActivityLogState.redactCredentialId(credentialId))...")
-        let txHash: String?
-        do {
-            let result = try await kit.walletOperations.deployPendingCredential(
-                credentialId: credentialId,
-                autoSubmit: true,
-                autoFund: true,
-                nativeTokenContract: DemoConfig.nativeTokenContract
-            )
-            // Use setConnected so the method is safe to call from a context where
-            // the wallet is not yet marked connected (e.g. WalletConnectionScreen
-            // retry path on the connect screen). setDeployed(true) would be a no-op there.
-            demoState.setConnected(
-                contractId: result.contractId,
-                credentialId: credentialId,
-                isDeployed: true
-            )
-            activityLog.success("Contract deployed successfully.")
-            await refreshBalances()
-            txHash = result.transactionHash
-        } catch {
-            let message = ActivityLogState.redact(actionableMessage(for: error))
-            activityLog.error("Deploy failed: \(message)")
-            throw error
+    /// - Parameters:
+    ///   - credentialId: The base64URL credential ID of the pending credential.
+    ///   - onProgress: Receives "Deploying contract..." before the deployment and
+    ///     "Deploying demo token..." before the DEMO token is provisioned.
+    /// - Returns: The deployment outcome.
+    /// - Throws: The kit-not-initialized error when no kit exists, and
+    ///   `CancellationError` when the task is cancelled; `DemoState` is
+    ///   reconciled first.
+    public func deployPendingAndProvision(
+        credentialId: String,
+        onProgress: (String) -> Void = { _ in }
+    ) async throws -> DeploymentResult {
+        if kitCalls == nil && demoState.kit == nil {
+            throw PlainError.kitNotInitialized
         }
+        let calls = connectionCalls
+        return try await runPendingDeployment(
+            credentialId: credentialId,
+            readConnection: calls.readConnection,
+            deploy: { try await calls.deployPending(credentialId) },
+            onProgress: onProgress
+        )
+    }
 
-        // Provision DEMO tokens for the freshly deployed wallet so the Deploy
-        // Now path lands in the same end state as the auto-deploy creation
-        // path. Skipped when no token service was injected or when the
-        // connected contract id is unavailable (defensive — setConnected above
-        // populates it in the happy path). Mint failure is non-fatal; the
-        // shared helper logs the curated error and returns nil.
-        if let contractId = demoState.contractId {
-            await provisionDemoTokens(
-                service: _demoTokenService,
-                demoState: demoState,
-                activityLog: activityLog,
-                onRefreshBalances: { [weak self] in await self?.refreshBalances() },
-                recipientContractId: contractId
-            )
-        }
-
-        return txHash
+    /// The injected calls, or the calls of the kit currently held by `demoState`.
+    private var connectionCalls: KitConnectionCalls {
+        if let kitCalls { return kitCalls }
+        let kit = demoState.kit
+        let demoState = demoState
+        return KitConnectionCalls(
+            readConnection: { demoState.readKitConnection() },
+            deployPending: { credentialId in
+                guard let kit else { throw PlainError.kitNotInitialized }
+                return try await ConnectionOperationsAdapter(kit).deployAndFund(credentialId: credentialId)
+            },
+            disconnect: { try await kit?.disconnect() }
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -388,10 +400,29 @@ public final class MainScreenFlow {
             throw BootstrapError.providerMissing("Storage adapter was not injected. Check App.init().")
         }
 
+        let config = try Self.makeKitConfig(
+            webAuthnProvider: webAuthnProvider,
+            storage: storage,
+            walletAdapter: walletAdapter,
+            ed25519Adapter: ed25519Adapter
+        )
+        return OZSmartAccountKit.create(config: config)
+    }
+
+    /// Builds the kit configuration from `DemoConfig`, accepting the demo's
+    /// account builds with their digest schemes.
+    ///
+    /// - Throws: `SmartAccountConfigurationException` when `DemoConfig` constants are invalid.
+    static func makeKitConfig(
+        webAuthnProvider: WebAuthnProvider?,
+        storage: OZStorageAdapter,
+        walletAdapter: OZExternalWalletAdapter?,
+        ed25519Adapter: OZExternalEd25519SignerAdapter?
+    ) throws -> OZSmartAccountConfig {
         // Empty URL strings disable the corresponding optional feature: the
         // kit treats `nil` as absent, falls back to the RPC-only submission
         // path (no relayer) and the on-chain scan path (no indexer).
-        let config = try OZSmartAccountConfig(
+        try OZSmartAccountConfig(
             rpcUrl: DemoConfig.rpcURL,
             networkPassphrase: DemoConfig.networkPassphrase,
             accountWasmHash: DemoConfig.accountWasmHash,
@@ -415,10 +446,10 @@ public final class MainScreenFlow {
             // wallet entries stay on the legacy ADDRESS credential arm. Flip
             // this to the SDK default (true) once a wallet is confirmed to sign
             // the address-bound form.
-            useUpgradedAuthForWalletSigners: false
+            useUpgradedAuthForWalletSigners: false,
+            authDigestSchemes: DemoConfig.authDigestSchemes,
+            acceptedWasmHashes: DemoConfig.acceptedWasmHashes
         )
-
-        return OZSmartAccountKit.create(config: config)
     }
 
     // -------------------------------------------------------------------------
@@ -504,30 +535,6 @@ public final class MainScreenFlow {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // MARK: - Private: balance fetching
-    // -------------------------------------------------------------------------
-
-    /// Invokes `balance(id: <accountAddress>)` on a SAC token contract and returns
-    /// the result as an `Int128` base-units amount.
-    ///
-    /// Delegates to `SACBalanceFetcher.fetchBalance(contract:account:)` so
-    /// the simulation envelope construction, i128 decoding, and source-account
-    /// selection are maintained in a single place shared with other callers.
-    ///
-    /// Throws:
-    /// - `BalanceFetchError.simulationFailed` if the RPC returns an error.
-    /// - `BalanceFetchError.unexpectedReturnType` if the result cannot be decoded
-    ///   as an `i128` SCVal.
-    private func fetchTokenBalance(
-        contractAddress: String,
-        accountAddress: String
-    ) async throws -> Int128 {
-        return try await SACBalanceFetcher.fetchBalance(
-            contract: contractAddress,
-            account: accountAddress
-        )
-    }
 }
 
 // ============================================================================
@@ -561,8 +568,8 @@ extension BootstrapError: LocalizedError {
 
 /// Errors that can occur during a SAC token balance fetch.
 ///
-/// These are reported to the activity log and do not propagate to the UI as
-/// blocking errors (balance labels remain stale).
+/// A balance refresh logs them and keeps the previous label. The initial XLM
+/// read after a deployment returns them to the deployment classification.
 public enum BalanceFetchError: Error, Sendable {
 
     /// The Soroban RPC simulation call returned an error response.

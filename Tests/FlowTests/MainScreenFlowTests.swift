@@ -22,11 +22,10 @@ import Testing
 /// - `initializeKit()` is tested via the happy path (providers injected →
 ///   kit stored in DemoState) and the failure path (nil provider → activity log
 ///   error entry). A dedicated error field is absent from `DemoState`.
-/// - `refreshBalances()` is not tested against a live network; the balance-fetch
-///   path requires a running Soroban RPC server. The unit tests cover the guard
-///   conditions: disconnected state exits early, nil kit exits early. The
-///   per-error-type formatting and routing is also verified.
-/// - `disconnect()` verifies that all state is cleared and a log entry is added.
+/// - `refreshBalances()` reads balances through an injected `FakeBalanceFetcher`;
+///   the tests cover the connection guard, a successful read and a failed read.
+/// - `disconnect()` verifies that the state mirrors the kit afterwards, that a
+///   teardown failure is logged, and that cancellation propagates.
 /// - Screens-never-call-SDK rule: verified at the end of this file via a static
 ///   analysis substitute — a targeted grep assertion run inside the test process.
 ///
@@ -175,10 +174,9 @@ struct MainScreenFlowTests {
         )
         let kit = OZSmartAccountKit.create(config: config)
         state.setKit(kit)
-        state.setConnected(
+        state.applyConnection(
             contractId: "CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF",
-            credentialId: "dummyCredential",
-            isDeployed: true
+            credentialId: "dummyCredential"
         )
         state.setXlmBalance("10.0")
         state.setDemoTokenBalance("500.0")
@@ -187,7 +185,7 @@ struct MainScreenFlowTests {
         let flow = MainScreenFlow(demoState: state, activityLog: log)
 
         // Act
-        await flow.disconnect()
+        try await flow.disconnect()
 
         // Assert: kit survives so the user can immediately reconnect; only the
         // connection-state and balance display fields are cleared.
@@ -204,17 +202,53 @@ struct MainScreenFlowTests {
 
     @Test("disconnect from disconnected state logs a message without error")
     @MainActor
-    func disconnectFromDisconnectedStateIsNoop() async {
+    func disconnectFromDisconnectedStateIsNoop() async throws {
         // Arrange: no kit, no wallet.
         let state = DemoState()
         let log = ActivityLogState()
         let flow = MainScreenFlow(demoState: state, activityLog: log)
 
         // Act: disconnect when already disconnected.
-        await flow.disconnect()
+        try await flow.disconnect()
 
         // Assert: no error entries — disconnect is always a no-op when already clean.
         #expect(!log.entries.contains { $0.level == .error })
+    }
+
+    @Test("A failed disconnect is logged and the state keeps the connection the kit still holds")
+    @MainActor
+    func disconnectFailureMirrorsKit() async throws {
+        let ops = MockConnectionOperations()
+        ops.disconnectError = ReferenceError("teardown failed")
+        ops.connectionAfterDisconnect = WalletConnectionFixtures.connection()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
+
+        try await deps.mainFlow.disconnect()
+
+        #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
+        #expect(deps.state.xlmBalance == "12.0")
+        #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [
+            "Disconnect failed: teardown failed"
+        ])
+        #expect(!deps.log.entries.contains { $0.message == "Wallet disconnected." })
+    }
+
+    @Test("A cancelled disconnect propagates after mirroring the kit's connection")
+    @MainActor
+    func disconnectCancellationPropagates() async throws {
+        let ops = MockConnectionOperations()
+        ops.disconnectError = CancellationError()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
+
+        await #expect(throws: CancellationError.self) {
+            try await deps.mainFlow.disconnect()
+        }
+
+        WalletConnectionFixtures.expectDisconnected(deps.state)
+        #expect(ops.disconnectCallCount == 1)
+        #expect(!deps.log.entries.contains { $0.level == .error })
     }
 
     // -------------------------------------------------------------------------
@@ -240,29 +274,45 @@ struct MainScreenFlowTests {
     @Test("refreshBalances proceeds on connection state alone, independent of the kit")
     @MainActor
     func refreshBalancesRunsWithoutKit() async {
-        // Arrange: connected state without a kit. Balance fetching goes straight
-        // to the Soroban RPC via SACBalanceFetcher and does not depend on the
-        // kit, so the only gate is the connection guard (isConnected + contractId).
+        // Arrange: connected state without a kit. Balance fetching does not
+        // depend on the kit, so the only gate is the connection guard.
+        let contractId = "CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF"
         let state = DemoState()
-        state.setConnected(
-            contractId: "CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF",
-            credentialId: "cred",
-            isDeployed: true
-        )
+        state.applyConnection(contractId: contractId, credentialId: "cred")
         // Kit is deliberately left nil; refreshBalances must still proceed.
 
         let log = ActivityLogState()
-        let flow = MainScreenFlow(demoState: state, activityLog: log)
+        let balances = FakeBalanceFetcher()
+        let flow = MainScreenFlow(demoState: state, activityLog: log, fetchBalance: balances.fetch)
 
         await flow.refreshBalances()
 
-        // The connection guard passes, so the method runs to completion: it logs
-        // the start marker (proving it did not early-exit) and the completion
-        // marker, regardless of whether the network balance fetch succeeds.
+        #expect(balances.reads.map(\.contract) == [DemoConfig.nativeTokenContract])
+        #expect(balances.reads.map(\.account) == [contractId])
+        #expect(state.xlmBalance == "100.0")
         #expect(log.entries.contains { $0.message.contains("Refreshing balances") },
                 "refreshBalances should log its start marker when connected")
         #expect(log.entries.contains { $0.message.contains("Balances refreshed") },
                 "refreshBalances should run to completion when connected")
+    }
+
+    @Test("refreshBalances logs a failed read and keeps the previous label")
+    @MainActor
+    func refreshBalancesLogsFailedRead() async {
+        let state = DemoState()
+        state.applyConnection(contractId: WalletConnectionFixtures.contractId, credentialId: "cred")
+        state.setXlmBalance("12.0")
+        let log = ActivityLogState()
+        let balances = FakeBalanceFetcher()
+        balances.errors[DemoConfig.nativeTokenContract] = ReferenceError("rpc unavailable")
+        let flow = MainScreenFlow(demoState: state, activityLog: log, fetchBalance: balances.fetch)
+
+        await flow.refreshBalances()
+
+        #expect(state.xlmBalance == "12.0")
+        #expect(log.entries.filter { $0.level == .error }.map(\.message) == [
+            "Failed to refresh balance: rpc unavailable"
+        ])
     }
 
     // -------------------------------------------------------------------------

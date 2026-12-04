@@ -198,45 +198,38 @@ struct StoredCredentialAsPendingInfoTests {
 }
 
 // ============================================================================
-// MARK: - OZConnectWalletResult.toConnectionResult(isDeployed:)
+// MARK: - OZConnectWalletResult.toConnectionResult()
 // ============================================================================
 
-@Suite("DTOConversion: OZConnectWalletResult.toConnectionResult(isDeployed:)")
+@Suite("DTOConversion: OZConnectWalletResult.toConnectionResult()")
 struct ConnectWalletResultToConnectionResultTests {
 
-    @Test("connected case maps all fields with isDeployed=true")
+    @Test("connected case maps all fields")
     func connectedCaseMapsAllFields() {
         let sdk = OZConnectWalletResult.connected(
             credentialId: "cred-connect",
             contractId: "CDUMMYCONTRACT23456789012345678901234567890ABCDEFGHI",
             restoredFromSession: true
         )
-        let dto = sdk.toConnectionResult(isDeployed: true)
-        if case .connected(
-            let credentialId, let contractId, let isDeployed, let restoredFromSession
-        ) = dto {
-            #expect(credentialId == "cred-connect")
-            #expect(contractId == "CDUMMYCONTRACT23456789012345678901234567890ABCDEFGHI")
-            #expect(isDeployed == true)
-            #expect(restoredFromSession == true)
-        } else {
-            Issue.record("Expected .connected case")
-        }
+        #expect(sdk.toConnectionResult() == .connected(
+            credentialId: "cred-connect",
+            contractId: "CDUMMYCONTRACT23456789012345678901234567890ABCDEFGHI",
+            restoredFromSession: true
+        ))
     }
 
-    @Test("connected case maps isDeployed=false when default")
-    func connectedCaseDefaultIsDeployed() {
+    @Test("connected case maps a fresh connection")
+    func connectedCaseMapsFreshConnection() {
         let sdk = OZConnectWalletResult.connected(
             credentialId: "cred-x",
             contractId: "CDUMMYCONTRACT23456789012345678901234567890ABCDEFGHI",
             restoredFromSession: false
         )
-        let dto = sdk.toConnectionResult()
-        if case .connected(_, _, let isDeployed, _) = dto {
-            #expect(isDeployed == false)
-        } else {
-            Issue.record("Expected .connected case")
-        }
+        #expect(sdk.toConnectionResult() == .connected(
+            credentialId: "cred-x",
+            contractId: "CDUMMYCONTRACT23456789012345678901234567890ABCDEFGHI",
+            restoredFromSession: false
+        ))
     }
 
     @Test("ambiguous case maps credentialId and candidates")
@@ -246,12 +239,6 @@ struct ConnectWalletResultToConnectionResultTests {
             "CANOTHERCONTRACT3456789012345678901234567890ABCDEFGH"
         ]
         let sdk = OZConnectWalletResult.ambiguous(credentialId: "cred-ambig", candidates: candidates)
-        let dto = sdk.toConnectionResult(isDeployed: false)
-        if case .ambiguous(let credentialId, let resultCandidates) = dto {
-            #expect(credentialId == "cred-ambig")
-            #expect(resultCandidates == candidates)
-        } else {
-            Issue.record("Expected .ambiguous case")
-        }
+        #expect(sdk.toConnectionResult() == .ambiguous(credentialId: "cred-ambig", candidates: candidates))
     }
 }

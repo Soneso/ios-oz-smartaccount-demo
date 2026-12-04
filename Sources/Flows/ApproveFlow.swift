@@ -301,11 +301,13 @@ public final class ApproveFlow {
             expirationLedger: expirationLedger
         )
 
-        let sdkResult = try await contractCallOperations.contractCall(
-            target: tokenContract,
-            targetFn: "approve",
-            targetArgs: args
-        )
+        let sdkResult = try await withReadableRuleErrors {
+            try await contractCallOperations.contractCall(
+                target: tokenContract,
+                targetFn: "approve",
+                targetArgs: args
+            )
+        }
         return handleSingleSignerResult(sdkResult)
     }
 
@@ -406,12 +408,14 @@ public final class ApproveFlow {
                     chosenSigners,
                     credentialManager: demoState.kit?.credentialManager
                 )
-                return try await multiSignerOperations.multiSignerContractCall(
-                    target: tokenContract,
-                    targetFn: "approve",
-                    targetArgs: args,
-                    selectedSigners: built
-                )
+                return try await withReadableRuleErrors {
+                    try await multiSignerOperations.multiSignerContractCall(
+                        target: tokenContract,
+                        targetFn: "approve",
+                        targetArgs: args,
+                        selectedSigners: built
+                    )
+                }
             }
         } catch let MultiSignerRegistrationError.invalidDelegatedSigner(expected) {
             throw ApproveFlowError.invalidDelegatedSigner(expected)

@@ -32,17 +32,25 @@ public final class DemoTokenService: Sendable {
 
     let rpcURL: String
     let networkPassphrase: String
+    private let network: DemoTokenNetwork
 
     // MARK: - Init
 
     /// Creates a `DemoTokenService`.
     /// - Throws: `DemoTokenServiceError.notTestnet` when the passphrase does not match testnet.
-    public init(rpcURL: String, networkPassphrase: String) throws {
+    public convenience init(rpcURL: String, networkPassphrase: String) throws {
+        try self.init(rpcURL: rpcURL, networkPassphrase: networkPassphrase, network: .live)
+    }
+
+    /// Creates a `DemoTokenService` that reaches the network through `network`.
+    /// - Throws: `DemoTokenServiceError.notTestnet` when the passphrase does not match testnet.
+    init(rpcURL: String, networkPassphrase: String, network: DemoTokenNetwork) throws {
         guard networkPassphrase == "Test SDF Network ; September 2015" else {
             throw DemoTokenServiceError.notTestnet
         }
         self.rpcURL = rpcURL
         self.networkPassphrase = networkPassphrase
+        self.network = network
     }
 
     // MARK: - Public API
@@ -53,13 +61,13 @@ public final class DemoTokenService: Sendable {
 
         let adminKeyPair = try deriveAdminKeyPair()
         let salt = deriveSalt()
-        let server = SorobanServer(endpoint: rpcURL)
+        let server = network.makeRPC(rpcURL)
         let tokenContractId = try deriveContractAddress(
             deployerPublicKey: adminKeyPair.accountId,
             salt: salt
         )
-        await fundAdminIfNeeded(adminId: adminKeyPair.accountId, server: server)
-        let alreadyExisted = await contractExists(contractId: tokenContractId, server: server)
+        try await fundAdminIfNeeded(adminId: adminKeyPair.accountId, server: server)
+        let alreadyExisted = try await contractExists(contractId: tokenContractId, server: server)
         if !alreadyExisted {
             try await uploadWasm(adminKeyPair: adminKeyPair, server: server)
             try await deployContract(
@@ -162,37 +170,48 @@ public final class DemoTokenService: Sendable {
     // MARK: - Private helpers
 
     /// Funds the admin via FriendBot if it does not exist on testnet.
-    private func fundAdminIfNeeded(adminId: String, server: SorobanServer) async {
+    ///
+    /// - Throws: `CancellationError` only; a failed funding leaves the later
+    ///   steps to report the missing account.
+    private func fundAdminIfNeeded(adminId: String, server: any DemoTokenRPC) async throws {
         let accountResponse = await server.getAccount(accountId: adminId)
+        try Task.checkCancellation()
         guard case .failure = accountResponse else { return }
-        let funded = await Self.friendbotFund(accountId: adminId)
+        let funded = try await friendbotFund(accountId: adminId)
         if funded {
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            try await network.sleep(5_000_000_000)
         }
     }
 
     /// Returns `true` if FriendBot responded with a 2xx status.
-    private static func friendbotFund(accountId: String) async -> Bool {
+    ///
+    /// - Throws: `CancellationError` only; every other failure returns `false`.
+    private func friendbotFund(accountId: String) async throws -> Bool {
         guard let escaped = accountId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let url = URL(string: "https://friendbot.stellar.org/?addr=\(escaped)") else {
             return false
         }
         do {
-            let (_, response) = try await URLSession.shared.data(from: url)
+            let (_, response) = try await network.load(url)
             guard let http = response as? HTTPURLResponse else { return false }
             return (200..<300).contains(http.statusCode)
         } catch {
+            // URLSession reports a cancelled task as URLError.cancelled.
+            try Task.checkCancellation()
             return false
         }
     }
 
     /// Returns true if the contract instance ledger entry exists on-chain.
-    private func contractExists(contractId: String, server: SorobanServer) async -> Bool {
+    ///
+    /// - Throws: `CancellationError` only.
+    private func contractExists(contractId: String, server: any DemoTokenRPC) async throws -> Bool {
         let result = await server.getContractData(
             contractId: contractId,
             key: .ledgerKeyContractInstance,
             durability: .persistent
         )
+        try Task.checkCancellation()
         switch result {
         case .success:
             return true
@@ -202,7 +221,7 @@ public final class DemoTokenService: Sendable {
     }
 
     /// Uploads the token WASM binary to the network (install step). Idempotent.
-    private func uploadWasm(adminKeyPair: KeyPair, server: SorobanServer) async throws {
+    private func uploadWasm(adminKeyPair: KeyPair, server: any DemoTokenRPC) async throws {
         let wasmBytes: Data
         do {
             wasmBytes = try WasmResource.load(named: "soroban_token_contract")
@@ -232,7 +251,7 @@ public final class DemoTokenService: Sendable {
         adminKeyPair: KeyPair,
         salt: Data,
         expectedAddress: String,
-        server: SorobanServer
+        server: any DemoTokenRPC
     ) async throws {
         let wasmBytes = try WasmResource.load(named: "soroban_token_contract")
         let wasmIdHex = wasmBytes.sha256Hash.map { String(format: "%02x", $0) }.joined()
@@ -269,7 +288,7 @@ public final class DemoTokenService: Sendable {
         to recipientContractId: String,
         adminKeyPair: KeyPair,
         tokenContractId: String,
-        server: SorobanServer
+        server: any DemoTokenRPC
     ) async throws {
         let toAddress: SCAddressXDR
         do {
@@ -313,7 +332,7 @@ private extension DemoTokenService {
     func simulateSignSubmit(
         operation: stellarsdk.Operation,
         adminKeyPair: KeyPair,
-        server: SorobanServer,
+        server: any DemoTokenRPC,
         errorContext: String
     ) async throws {
         let account = try await fetchAccount(adminKeyPair.accountId, server: server)
@@ -324,14 +343,15 @@ private extension DemoTokenService {
         try await submitAndWait(transaction: transaction, server: server, errorContext: errorContext)
     }
 
-    func fetchAccount(_ accountId: String, server: SorobanServer) async throws -> Account {
+    func fetchAccount(_ accountId: String, server: any DemoTokenRPC) async throws -> Account {
         let result = await server.getAccount(accountId: accountId)
+        try Task.checkCancellation()
         switch result {
         case .success(let account):
             return account
         case .failure(let error):
             throw DemoTokenServiceError.deployFailed(
-                reason: "Could not fetch account \(accountId): \(error.localizedDescription)"
+                reason: "Could not fetch account \(accountId): \(rpcFailureMessage(error))"
             )
         }
     }
@@ -356,12 +376,13 @@ private extension DemoTokenService {
 
     func simulate(
         transaction: Transaction,
-        server: SorobanServer
+        server: any DemoTokenRPC
     ) async throws -> SimulateTransactionResponse {
         // This direct-RPC path submits with the admin keypair as source and never
         // goes through the relayer, so it keeps the SDK's upgraded-auth default.
         let request = SimulateTransactionRequest(transaction: transaction)
         let result = await server.simulateTransaction(simulateTxRequest: request)
+        try Task.checkCancellation()
         switch result {
         case .success(let response):
             if let simError = response.error {
@@ -370,7 +391,7 @@ private extension DemoTokenService {
             return response
         case .failure(let error):
             throw DemoTokenServiceError.deployFailed(
-                reason: "Simulation failed: \(error.localizedDescription)"
+                reason: "Simulation failed: \(rpcFailureMessage(error))"
             )
         }
     }
@@ -392,7 +413,7 @@ private extension DemoTokenService {
     /// Submits a signed transaction and polls until confirmed or failed.
     func submitAndWait(
         transaction: Transaction,
-        server: SorobanServer,
+        server: any DemoTokenRPC,
         errorContext: String
     ) async throws {
         let txHash = try await sendTransaction(transaction, server: server, errorContext: errorContext)
@@ -402,10 +423,11 @@ private extension DemoTokenService {
     /// Sends a transaction and returns the transaction hash on success.
     func sendTransaction(
         _ transaction: Transaction,
-        server: SorobanServer,
+        server: any DemoTokenRPC,
         errorContext: String
     ) async throws -> String {
         let sendResult = await server.sendTransaction(transaction: transaction)
+        try Task.checkCancellation()
         switch sendResult {
         case .success(let response):
             if let errorXdr = response.errorResultXdr {
@@ -416,7 +438,7 @@ private extension DemoTokenService {
             return response.transactionId
         case .failure(let error):
             throw DemoTokenServiceError.deployFailed(
-                reason: "\(errorContext) submission failed: \(error.localizedDescription)"
+                reason: "\(errorContext) submission failed: \(rpcFailureMessage(error))"
             )
         }
     }
@@ -424,13 +446,14 @@ private extension DemoTokenService {
     /// Polls every 2 seconds for up to 30 attempts until the transaction is confirmed.
     func pollForConfirmation(
         txHash: String,
-        server: SorobanServer,
+        server: any DemoTokenRPC,
         errorContext: String
     ) async throws {
         let maxAttempts = 30
         for _ in 0..<maxAttempts {
-            try await Task.sleep(nanoseconds: 2_000_000_000)
+            try await network.sleep(2_000_000_000)
             let txResult = await server.getTransaction(transactionHash: txHash)
+            try Task.checkCancellation()
             guard case .success(let status) = txResult else { continue }
             switch status.status {
             case GetTransactionResponse.STATUS_SUCCESS:
@@ -461,8 +484,8 @@ extension DemoTokenService: DemoTokenServiceType {}
 ///
 /// Used at every `MainScreenFlow(...)` and `WalletCreationFlow(...)`
 /// construction site so all three deploy entry points (auto-deploy creation
-/// path, main-screen Deploy Now, retry pending deploy) operate on a single
-/// `DemoTokenService` configuration. Returns `nil` when the configured network
+/// path, Deploy Now on the creation result, Retry Deploy under Pending
+/// Deployments) operate on a single `DemoTokenService` configuration. Returns `nil` when the configured network
 /// passphrase is not Stellar testnet — the service refuses to instantiate
 /// outside testnet to keep the publicly-derivable admin keypair from being
 /// used on a network with real value. A non-fatal info entry is appended to
@@ -496,8 +519,10 @@ public func makeDemoTokenService(activityLog: ActivityLogState) -> (any DemoToke
 /// lines, writes the same `DemoState` updates, and chains the same balance
 /// refresh on success:
 /// - Auto-deploy path in `WalletCreationFlow.createWallet(autoSubmit: true)`.
-/// - Main-screen Deploy Now in `MainScreenFlow.deployPendingAndProvision`.
-/// - Retry pending deploy in `WalletConnectionFlow.retryPendingDeploy`.
+/// - Deploy Now on the creation result, through
+///   `MainScreenFlow.deployPendingAndProvision`.
+/// - Retry Deploy under Pending Deployments, through
+///   `WalletConnectionFlow.retryPendingDeploy`.
 ///
 /// Behaviour:
 /// - When `service` is `nil` the function returns immediately with `nil`. The
@@ -511,7 +536,8 @@ public func makeDemoTokenService(activityLog: ActivityLogState) -> (any DemoToke
 /// - On failure an error line `"DEMO mint failed: <detail>"` is appended where
 ///   `<detail>` is derived from `actionableMessage(for:)` and passed through
 ///   `ActivityLogState.redact(_:)`. The function returns `nil`; the failure is
-///   non-fatal — the deploy success the caller already reported is preserved.
+///   non-fatal, so the deploy success the caller already reported is preserved.
+/// - Task cancellation propagates unchanged, from the mint and from the refresh.
 ///
 /// - Parameters:
 ///   - service: Optional shared `DemoTokenServiceType`. When `nil` the function
@@ -519,20 +545,21 @@ public func makeDemoTokenService(activityLog: ActivityLogState) -> (any DemoToke
 ///   - demoState: Shared observable demo state mutated on success.
 ///   - activityLog: Shared append-only log receiving the entry lines.
 ///   - onRefreshBalances: Async callback invoked on success after the contract
-///     id is written. Pass `MainScreenFlow.refreshBalances` or an equivalent.
+///     id is written; it throws only `CancellationError`.
 ///   - recipientContractId: C-address of the freshly deployed smart account
 ///     that should receive the minted DEMO tokens.
 /// - Returns: The DEMO balance display string after the post-mint refresh, or
 ///   `nil` when `service` is `nil` or the mint fails.
+/// - Throws: `CancellationError` when the task is cancelled.
 @MainActor
 @discardableResult
 public func provisionDemoTokens(
     service: (any DemoTokenServiceType)?,
     demoState: DemoState,
     activityLog: ActivityLogState,
-    onRefreshBalances: () async -> Void,
+    onRefreshBalances: () async throws -> Void,
     recipientContractId: String
-) async -> String? {
+) async throws -> String? {
     guard let service else { return nil }
 
     activityLog.info("Minting DEMO tokens...")
@@ -546,8 +573,10 @@ public func provisionDemoTokens(
         activityLog.success(
             "DEMO tokens minted to \(shortAddr). Contract: \(shortToken)"
         )
-        await onRefreshBalances()
+        try await onRefreshBalances()
         return demoState.demoTokenBalance
+    } catch let error as CancellationError {
+        throw error
     } catch {
         let redacted = ActivityLogState.redact(actionableMessage(for: error))
         activityLog.error("DEMO mint failed: \(redacted)")

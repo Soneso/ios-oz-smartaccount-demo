@@ -91,28 +91,7 @@ public final class Agent: @unchecked Sendable {
         let agentKeypair = KeyPair(seed: try Seed(bytes: seedBytes))
         let signerAdapter = AgentEd25519SignerAdapter()
 
-        let ozConfig = try OZSmartAccountConfig(
-            rpcUrl: config.rpcUrl,
-            networkPassphrase: config.networkPassphrase,
-            accountWasmHash: config.accountWasmHash,
-            webauthnVerifierAddress: config.webauthnVerifierAddress,
-            relayerUrl: config.relayerUrl.isEmpty ? nil : config.relayerUrl,
-            storage: OZInMemoryStorageAdapter(),
-            externalEd25519Adapter: signerAdapter,
-            // The relayer chain the demo submits through (OpenZeppelin Relayer
-            // Channels) parses the submitted auth XDR with a pre-protocol-27
-            // schema and rejects ADDRESS_V2 entries. Legacy ADDRESS entries stay
-            // valid on-chain, so the kit requests and builds those instead.
-            // Remove this override once the relayer parses protocol-27 XDR.
-            useUpgradedAuth: false,
-            // The external wallet builds the demo connects to are not confirmed
-            // to sign the address-bound preimage
-            // (ENVELOPE_TYPE_SOROBAN_AUTHORIZATION_WITH_ADDRESS), so delegated
-            // wallet entries stay on the legacy ADDRESS credential arm. Flip
-            // this to the SDK default (true) once a wallet is confirmed to sign
-            // the address-bound form.
-            useUpgradedAuthForWalletSigners: false
-        )
+        let ozConfig = try makeKitConfig(config, signerAdapter: signerAdapter)
         let kit = OZSmartAccountKit.create(config: ozConfig)
 
         let urlSession = session ?? URLSession(configuration: .ephemeral)
@@ -133,6 +112,47 @@ public final class Agent: @unchecked Sendable {
         )
 
         return Agent(runner: runner, kit: kit, session: urlSession)
+    }
+
+    /// Builds the kit configuration for [config].
+    ///
+    /// The kit accepts `AgentDefaults.acceptedWasmHashes`, preceded by the
+    /// configured `accountWasmHash` when that build is not already listed.
+    ///
+    /// - Throws: `SmartAccountConfigurationException` when the configuration is
+    ///   rejected, for example a configured build without a digest scheme.
+    static func makeKitConfig(
+        _ config: AgentConfig,
+        signerAdapter: AgentEd25519SignerAdapter
+    ) throws -> OZSmartAccountConfig {
+        let configuredHash = config.accountWasmHash.lowercased()
+        let acceptedHashes = AgentDefaults.acceptedWasmHashes.contains(configuredHash)
+            ? AgentDefaults.acceptedWasmHashes
+            : [configuredHash] + AgentDefaults.acceptedWasmHashes
+        return try OZSmartAccountConfig(
+            rpcUrl: config.rpcUrl,
+            networkPassphrase: config.networkPassphrase,
+            accountWasmHash: config.accountWasmHash,
+            webauthnVerifierAddress: config.webauthnVerifierAddress,
+            relayerUrl: config.relayerUrl.isEmpty ? nil : config.relayerUrl,
+            storage: OZInMemoryStorageAdapter(),
+            externalEd25519Adapter: signerAdapter,
+            // The relayer chain the demo submits through (OpenZeppelin Relayer
+            // Channels) parses the submitted auth XDR with a pre-protocol-27
+            // schema and rejects ADDRESS_V2 entries. Legacy ADDRESS entries stay
+            // valid on-chain, so the kit requests and builds those instead.
+            // Remove this override once the relayer parses protocol-27 XDR.
+            useUpgradedAuth: false,
+            // The external wallet builds the demo connects to are not confirmed
+            // to sign the address-bound preimage
+            // (ENVELOPE_TYPE_SOROBAN_AUTHORIZATION_WITH_ADDRESS), so delegated
+            // wallet entries stay on the legacy ADDRESS credential arm. Flip
+            // this to the SDK default (true) once a wallet is confirmed to sign
+            // the address-bound form.
+            useUpgradedAuthForWalletSigners: false,
+            authDigestSchemes: AgentDefaults.authDigestSchemes,
+            acceptedWasmHashes: acceptedHashes
+        )
     }
 
     /// Runs one agent cycle.

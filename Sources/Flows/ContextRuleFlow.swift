@@ -445,10 +445,12 @@ public final class ContextRuleFlow {
                 ed25519Secrets: ed25519Secrets,
                 manager: demoState.externalSigners
             ) {
-                try await manager.removeContextRule(
-                    ruleId: ruleId,
-                    selectedSigners: built
-                )
+                try await withReadableRuleErrors {
+                    try await manager.removeContextRule(
+                        ruleId: ruleId,
+                        selectedSigners: built
+                    )
+                }
             }
         } catch let MultiSignerRegistrationError.invalidDelegatedSigner(expected) {
             throw ContextRuleFlowError.invalidDelegatedSigner(expected)

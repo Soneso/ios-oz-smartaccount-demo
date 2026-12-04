@@ -63,20 +63,21 @@ struct WalletCreationFlowUsernameTests {
 @Suite("WalletCreationFlow: Happy Path")
 struct WalletCreationFlowHappyPathTests {
 
-    @Test("autoSubmit=true: DemoState connected, result isDeployed, autoFund derived true")
+    @Test("autoSubmit=true: DemoState mirrors the new connection, result deployed, autoFund derived true")
     @MainActor
     func happyPathAutoSubmit() async throws {
         let ops = MockWalletOperations()
         ops.result = WalletCreationFixtures.validSdkResult(deployed: true)
+        ops.connectionAfterCall = WalletCreationFixtures.createdConnection
         let deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops)
 
         let result = try await deps.flow.createWallet(username: "TestUser", autoSubmit: true)
 
-        #expect(result.isDeployed == true)
-        #expect(!result.contractAddress.isEmpty)
-        #expect(!result.credentialId.isEmpty)
-        #expect(deps.state.isConnected == true)
-        #expect(deps.state.isDeployed == true)
+        #expect(result.outcome == .deployed)
+        #expect(result.contractAddress == WalletCreationFixtures.defaultContractId)
+        #expect(result.credentialId == WalletCreationFixtures.defaultCredentialId)
+        #expect(deps.state.contractId == WalletCreationFixtures.defaultContractId)
+        #expect(deps.state.credentialId == WalletCreationFixtures.defaultCredentialId)
         #expect(ops.lastAutoSubmit == true)
         // autoFund is derived from autoSubmit — when autoSubmit=true, autoFund=true.
         #expect(ops.lastAutoFund == true)
@@ -84,7 +85,7 @@ struct WalletCreationFlowHappyPathTests {
         #expect(deps.log.entries.contains { $0.level == .success && $0.message.contains("deployed") })
     }
 
-    @Test("autoSubmit=false: DemoState connected but isDeployed=false, autoFund derived false")
+    @Test("autoSubmit=false while disconnected: stays disconnected, pending result, autoFund derived false")
     @MainActor
     func autoSubmitFalseCreatesPendingState() async throws {
         let ops = MockWalletOperations()
@@ -93,9 +94,12 @@ struct WalletCreationFlowHappyPathTests {
 
         let result = try await deps.flow.createWallet(username: "Pending User", autoSubmit: false)
 
-        #expect(result.isDeployed == false)
-        #expect(deps.state.isConnected == true)
-        #expect(deps.state.isDeployed == false)
+        #expect(result.outcome == .pending)
+        #expect(result.contractAddress == WalletCreationFixtures.defaultContractId)
+        #expect(result.xlmBalance == nil)
+        #expect(result.demoTokenBalance == nil)
+        #expect(!deps.state.isConnected)
+        #expect(deps.balances.reads.isEmpty)
         // autoFund is derived from autoSubmit — when autoSubmit=false, autoFund=false.
         #expect(ops.lastAutoFund == false)
         #expect(ops.lastNativeTokenContract == nil)
@@ -106,6 +110,7 @@ struct WalletCreationFlowHappyPathTests {
     func transactionHashPopulatedWhenSdkReturnsOne() async throws {
         let ops = MockWalletOperations()
         ops.result = WalletCreationFixtures.validSdkResult(deployed: true)
+        ops.connectionAfterCall = WalletCreationFixtures.createdConnection
         let deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops)
 
         let result = try await deps.flow.createWallet(username: "Alice", autoSubmit: true)
@@ -125,18 +130,23 @@ struct WalletCreationFlowHappyPathTests {
         #expect(result.transactionHash == nil)
     }
 
-    @Test("Successful creation resets stale balance values")
+    @Test("A deployed creation replaces the previous wallet's balances with the new wallet's")
     @MainActor
     func balancesResetOnCreation() async throws {
         let ops = MockWalletOperations()
         ops.result = WalletCreationFixtures.validSdkResult()
-        let deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops)
-        deps.state.setXlmBalance("100.00 XLM")
-        deps.state.setDemoTokenBalance("50.00 DEMO")
+        ops.connectionAfterCall = WalletCreationFixtures.createdConnection
+        let balances = FakeBalanceFetcher()
+        balances.balances[DemoConfig.nativeTokenContract] = 2_500_000_000
+        let deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops, balances: balances)
+        WalletCreationFixtures.connectPreviousWallet(ops: ops, state: deps.state)
 
         _ = try await deps.flow.createWallet(username: "Karl", autoSubmit: true)
 
-        #expect(deps.state.xlmBalance != "100.00 XLM")
+        #expect(deps.state.xlmBalance == "250.0")
+        #expect(deps.state.demoTokenBalance == nil)
+        #expect(deps.state.pendingRequestCount == 0)
+        #expect(balances.reads.map(\.account) == [WalletCreationFixtures.defaultContractId])
     }
 
     @Test("xlmBalance and demoTokenBalance in result reflect DemoState after refresh")
@@ -144,13 +154,41 @@ struct WalletCreationFlowHappyPathTests {
     func resultBalancesReflectDemoState() async throws {
         let ops = MockWalletOperations()
         ops.result = WalletCreationFixtures.validSdkResult()
+        ops.connectionAfterCall = WalletCreationFixtures.createdConnection
         let deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops)
-        // No mainScreenFlow injected, so balances stay nil after refresh no-op.
+
         let result = try await deps.flow.createWallet(username: "Eve", autoSubmit: true)
 
-        // Without mainScreenFlow the balances are nil (refresh is a no-op).
-        #expect(result.xlmBalance == nil)
+        #expect(result.xlmBalance == "100.0")
+        #expect(result.xlmBalance == deps.state.xlmBalance)
+        // No DEMO token service, so no DEMO contract and no DEMO balance.
         #expect(result.demoTokenBalance == nil)
+    }
+
+    @Test("A failed balance refresh after a deployed creation is logged and not fatal")
+    @MainActor
+    func balanceRefreshFailureIsNonFatal() async throws {
+        let ops = MockWalletOperations()
+        ops.result = WalletCreationFixtures.validSdkResult()
+        ops.connectionAfterCall = WalletCreationFixtures.createdConnection
+        let balances = FakeBalanceFetcher()
+        balances.errors[DemoConfig.nativeTokenContract] = ReferenceError("rpc unavailable")
+        let tokenSvc = MockDemoTokenService()
+        tokenSvc.result = WalletCreationFixtures.mintedToken()
+        let deps = WalletCreationFixtures.makeFlowWithDeps(
+            walletOps: ops,
+            tokenService: tokenSvc,
+            balances: balances
+        )
+
+        let result = try await deps.flow.createWallet(username: "Olga", autoSubmit: true)
+
+        #expect(result.outcome == .deployed)
+        #expect(result.xlmBalance == nil)
+        #expect(tokenSvc.callCount == 1)
+        #expect(deps.log.entries.contains {
+            $0.level == .error && $0.message == "Failed to refresh balance: rpc unavailable"
+        })
     }
 }
 
@@ -166,12 +204,9 @@ struct WalletCreationFlowMintTests {
     func autoSubmitTrueCallsTokenService() async throws {
         let ops = MockWalletOperations()
         ops.result = WalletCreationFixtures.validSdkResult()
+        ops.connectionAfterCall = WalletCreationFixtures.createdConnection
         let tokenSvc = MockDemoTokenService()
-        tokenSvc.result = DemoTokenResult(
-            tokenContractId: WalletCreationFixtures.tokenContractId,
-            amountMinted: DemoConfig.demoTokenMintAmount,
-            alreadyExisted: false
-        )
+        tokenSvc.result = WalletCreationFixtures.mintedToken()
         let deps = WalletCreationFixtures.makeFlowWithDeps(
             walletOps: ops,
             tokenService: tokenSvc
@@ -180,6 +215,7 @@ struct WalletCreationFlowMintTests {
         _ = try await deps.flow.createWallet(username: "Carol", autoSubmit: true)
 
         #expect(tokenSvc.callCount == 1)
+        #expect(tokenSvc.lastRecipientContractId == WalletCreationFixtures.defaultContractId)
         #expect(deps.state.demoTokenContractId == WalletCreationFixtures.tokenContractId)
     }
 
@@ -189,11 +225,7 @@ struct WalletCreationFlowMintTests {
         let ops = MockWalletOperations()
         ops.result = WalletCreationFixtures.validSdkResult(deployed: false)
         let tokenSvc = MockDemoTokenService()
-        tokenSvc.result = DemoTokenResult(
-            tokenContractId: WalletCreationFixtures.tokenContractId,
-            amountMinted: 0,
-            alreadyExisted: false
-        )
+        tokenSvc.result = WalletCreationFixtures.mintedToken()
         let flow = WalletCreationFixtures.makeFlow(walletOps: ops, tokenService: tokenSvc)
 
         _ = try await flow.createWallet(username: "Dave", autoSubmit: false)
@@ -201,11 +233,12 @@ struct WalletCreationFlowMintTests {
         #expect(tokenSvc.callCount == 0)
     }
 
-    @Test("Mint failure is non-fatal: wallet state committed, result returned, log has error")
+    @Test("Mint failure is non-fatal: wallet stays connected, result returned, log has error")
     @MainActor
     func mintFailureIsNonFatal() async throws {
         let ops = MockWalletOperations()
         ops.result = WalletCreationFixtures.validSdkResult()
+        ops.connectionAfterCall = WalletCreationFixtures.createdConnection
         let tokenSvc = MockDemoTokenService()
         tokenSvc.error = DemoTokenServiceError.mintFailed(reason: "simulated failure")
         let deps = WalletCreationFixtures.makeFlowWithDeps(
@@ -213,11 +246,10 @@ struct WalletCreationFlowMintTests {
             tokenService: tokenSvc
         )
 
-        // Must NOT throw — mint failure is non-fatal after the new signature.
         let result = try await deps.flow.createWallet(username: "Eve", autoSubmit: true)
 
-        #expect(result.isDeployed == true)
-        #expect(deps.state.isConnected == true)
+        #expect(result.outcome == .deployed)
+        #expect(deps.state.contractId == WalletCreationFixtures.defaultContractId)
         #expect(deps.log.entries.contains { $0.level == .error && $0.message.contains("mint") })
     }
 }
@@ -229,56 +261,40 @@ struct WalletCreationFlowMintTests {
 @Suite("WalletCreationFlow: Error Paths")
 struct WalletCreationFlowErrorTests {
 
-    @Test("User cancels passkey: userCanceled error, neutral log entry")
+    @Test("User cancels passkey: the original error propagates with a neutral log entry")
     @MainActor
-    func userCancellationMappedToUserCanceled() async throws {
+    func userCancellationPropagatesUnchanged() async throws {
+        let cancellation = ReferenceError("The operation was cancelled by the user.")
         let ops = MockWalletOperations()
-        ops.error = MockCancelledError()
+        ops.error = cancellation
         let deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops)
 
-        var thrownError: WalletCreationError?
-        do {
+        let thrown = await #expect(throws: ReferenceError.self) {
             _ = try await deps.flow.createWallet(username: "Frank", autoSubmit: true)
-        } catch let err as WalletCreationError {
-            thrownError = err
         }
 
-        guard case .userCanceled = thrownError else {
-            Issue.record("Expected .userCanceled, got \(String(describing: thrownError))")
-            return
-        }
-        let hasNeutralEntry = deps.log.entries.contains {
-            $0.message.lowercased().contains("cancel") && $0.level == .info
-        }
-        #expect(hasNeutralEntry)
+        #expect(thrown === cancellation)
+        #expect(deps.log.entries.contains { $0.level == .info && $0.message == "Wallet creation cancelled by user." })
+        #expect(!deps.log.entries.contains { $0.level == .error })
     }
 
-    @Test("userCanceled errorDescription equals canonical string")
-    func userCanceledErrorDescription() {
-        let err = WalletCreationError.userCanceled
-        #expect(err.errorDescription == "Passkey registration cancelled by user")
-    }
-
-    @Test("SDK network error: creationFailed wraps underlying error")
+    @Test("SDK network error: the original error propagates and is logged once")
     @MainActor
-    func sdkErrorMappedToCreationFailed() async throws {
+    func sdkErrorPropagatesUnchanged() async throws {
+        let failure = ReferenceError("Network unreachable: connection timeout.")
         let ops = MockWalletOperations()
-        ops.error = MockNetworkError()
+        ops.error = failure
         let deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops)
 
-        var thrownError: WalletCreationError?
-        do {
+        let thrown = await #expect(throws: ReferenceError.self) {
             _ = try await deps.flow.createWallet(username: "Grace", autoSubmit: true)
-        } catch let err as WalletCreationError {
-            thrownError = err
         }
 
-        guard case .creationFailed = thrownError else {
-            Issue.record("Expected .creationFailed, got \(String(describing: thrownError))")
-            return
-        }
+        #expect(thrown === failure)
         #expect(!deps.state.isConnected)
-        #expect(deps.log.entries.contains { $0.level == .error })
+        #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [
+            "Wallet creation failed: Network unreachable: connection timeout."
+        ])
     }
 
     @Test("Concurrent createWallet call throws creationFailed immediately")
@@ -290,7 +306,11 @@ struct WalletCreationFlowErrorTests {
         // first is in flight.
         let ops = MockSlowWalletOperations(delay: 0.1)
         ops.result = WalletCreationFixtures.validSdkResult()
-        let flow = WalletCreationFixtures.makeFlow(walletOps: ops)
+        let flow = WalletCreationFlow(
+            demoState: DemoState(),
+            activityLog: ActivityLogState(),
+            walletOperations: ops
+        )
 
         var secondCallError: WalletCreationError?
 
@@ -363,7 +383,7 @@ struct WalletCreationFlowAutoFundTests {
 @Suite("WalletCreationFlow: Credential Key Format Verification")
 struct WalletCreationFlowVerificationTests {
 
-    @Test("32-byte publicKey triggers webAuthnKeyFormatInvalid and error log")
+    @Test("32-byte publicKey without a new connection throws webAuthnKeyFormatInvalid, logged once")
     @MainActor
     func invalidPublicKeySizeTriggersFailure() async throws {
         let ops = MockWalletOperations()
@@ -383,7 +403,30 @@ struct WalletCreationFlowVerificationTests {
         }
         #expect(!reason.isEmpty)
         #expect(!deps.state.isConnected)
-        #expect(deps.log.entries.contains { $0.level == .error })
+        let errors = deps.log.entries.filter { $0.level == .error }
+        #expect(errors.count == 1)
+        #expect(errors.first?.message.hasPrefix("Credential key format check failed:") == true)
+    }
+
+    @Test("32-byte publicKey after the kit connected the new wallet returns the confirmed outcome, logged once")
+    @MainActor
+    func invalidPublicKeyAfterConnectionIsConfirmed() async throws {
+        let ops = MockWalletOperations()
+        ops.result = WalletCreationFixtures.invalidKeyResult(deployed: true)
+        ops.connectionAfterCall = WalletCreationFixtures.createdConnection
+        let tokenSvc = MockDemoTokenService()
+        tokenSvc.result = WalletCreationFixtures.mintedToken()
+        let deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops, tokenService: tokenSvc)
+
+        let result = try await deps.flow.createWallet(username: "Heidi", autoSubmit: true)
+
+        let message = try #require(result.laterStepError)
+        #expect(message.hasPrefix("Deployment confirmed. A later step failed: Passkey key format invalid:"))
+        #expect(result.contractAddress == WalletCreationFixtures.defaultContractId)
+        #expect(result.transactionHash == nil)
+        #expect(deps.state.contractId == WalletCreationFixtures.defaultContractId)
+        #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [message])
+        #expect(tokenSvc.callCount == 0)
     }
 
     @Test("Valid 65-byte publicKey (0x04) passes verification")
@@ -391,12 +434,13 @@ struct WalletCreationFlowVerificationTests {
     func validPublicKeyPassesVerification() async throws {
         let ops = MockWalletOperations()
         ops.result = WalletCreationFixtures.validSdkResult()
+        ops.connectionAfterCall = WalletCreationFixtures.createdConnection
         let deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops)
 
         let result = try await deps.flow.createWallet(username: "Ivan", autoSubmit: true)
 
-        #expect(!result.contractAddress.isEmpty)
-        #expect(deps.state.isConnected == true)
+        #expect(result.outcome == .deployed)
+        #expect(!deps.log.entries.contains { $0.level == .error })
     }
 
     @Test("65-byte key with 0x02 prefix (compressed) triggers webAuthnKeyFormatInvalid")
@@ -444,24 +488,44 @@ struct WalletCreationFlowResultFieldTests {
         #expect(result.credentialId == WalletCreationFixtures.defaultCredentialId)
     }
 
+    @Test("outcome: a later-step error takes precedence over isDeployed")
+    @MainActor
+    func outcomeFollowsLaterStepErrorFirst() {
+        func result(isDeployed: Bool, laterStepError: String?) -> WalletCreationResult {
+            WalletCreationResult(
+                contractAddress: WalletCreationFixtures.defaultContractId,
+                credentialId: WalletCreationFixtures.defaultCredentialId,
+                isDeployed: isDeployed,
+                xlmBalance: nil,
+                demoTokenBalance: nil,
+                transactionHash: nil,
+                laterStepError: laterStepError
+            )
+        }
+
+        #expect(result(isDeployed: true, laterStepError: nil).outcome == .deployed)
+        #expect(result(isDeployed: false, laterStepError: nil).outcome == .pending)
+        let confirmed = WalletCreationOutcome.confirmedWithLaterFailure(message: "failed")
+        #expect(result(isDeployed: false, laterStepError: "failed").outcome == confirmed)
+        #expect(result(isDeployed: true, laterStepError: "failed").outcome == confirmed)
+    }
+
     @Test("WalletCreationError cases are exhaustively enumerable without a default branch")
     func walletCreationErrorCasesAreExhaustive() {
         // An exhaustive switch over WalletCreationError with no `default:` branch
         // will produce a compile error if any case is added or removed. This is
         // stronger than a runtime count check.
-        let sample: WalletCreationError = .userCanceled
+        let sample: WalletCreationError = .invalidUsername(reason: "empty")
         switch sample {
         case .invalidUsername:
-            break
-        case .userCanceled:
             break
         case .webAuthnKeyFormatInvalid:
             break
         case .creationFailed:
             break
         }
-        // Reaching here means the compiler accepted all four cases — no default
-        // branch means any future case addition is a compile error in this test.
+        // Reaching here means the compiler accepted all three cases; without a
+        // default branch any future case addition is a compile error in this test.
         #expect(Bool(true))
     }
 }

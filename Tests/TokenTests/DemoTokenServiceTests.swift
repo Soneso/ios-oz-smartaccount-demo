@@ -20,6 +20,7 @@ import Testing
 /// - Salt derivation stability (deterministic across runs).
 /// - Network passphrase guard (mainnet and futurenet are rejected at init).
 /// - Testnet passphrase is accepted.
+/// - An RPC failure during the mint ends it with the RPC message.
 ///
 /// These tests are purely local — no network calls, no on-chain operations.
 @Suite("DemoTokenService")
@@ -216,5 +217,55 @@ struct DemoTokenServiceTests {
     func mintFailedErrorDescription() {
         let error = DemoTokenServiceError.mintFailed(reason: "insufficient balance")
         #expect(error.errorDescription?.contains("insufficient balance") == true)
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: - Test 8: RPC failures carry the RPC message
+    // -------------------------------------------------------------------------
+
+    @Test("An RPC failure ends the mint with the RPC message", arguments: MintRPCFailure.allCases)
+    func rpcFailureCarriesTheRPCMessage(step: MintRPCFailure) async throws {
+        let fake = try FakeTokenNetwork(adminFunded: true, failAt: step.callIndex)
+        let service = try DemoTokenService(
+            rpcURL: DemoConfig.rpcURL,
+            networkPassphrase: DemoConfig.networkPassphrase,
+            network: fake.network
+        )
+        let adminId = try service.deriveAdminKeyPair().accountId
+
+        let error = await #expect(throws: DemoTokenServiceError.self) {
+            _ = try await service.ensureTokenAndMint(recipientContractId: FakeTokenNetwork.recipient)
+        }
+
+        guard case .deployFailed(let reason) = try #require(error) else {
+            Issue.record("Expected deployFailed, got \(String(describing: error))")
+            return
+        }
+        #expect(reason == step.expectedReason(adminId: adminId))
+        let expectedCalls = FakeTokenNetwork.fullRun(adminFunded: true).prefix(step.callIndex + 1)
+        #expect(fake.calls == Array(expectedCalls))
+    }
+}
+
+/// An RPC call of the mint that fails, by its index in
+/// ``FakeTokenNetwork/fullRun(adminFunded:)`` with a funded admin.
+enum MintRPCFailure: CaseIterable, Sendable {
+    case sourceAccount, simulation, submission
+
+    var callIndex: Int {
+        switch self {
+        case .sourceAccount: 2
+        case .simulation: 3
+        case .submission: 4
+        }
+    }
+
+    /// The reason `ensureTokenAndMint` reports, with the message of ``FakeTokenNetwork/rpcFailure``.
+    func expectedReason(adminId: String) -> String {
+        switch self {
+        case .sourceAccount: "Could not fetch account \(adminId): Internal RPC error"
+        case .simulation: "Simulation failed: Internal RPC error"
+        case .submission: "mint submission failed: Internal RPC error"
+        }
     }
 }

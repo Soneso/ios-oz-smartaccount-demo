@@ -61,17 +61,31 @@ public enum SACBalanceFetcher {
     ///   - `BalanceFetchError.unexpectedReturnType` when the result cannot be decoded
     ///     as an `i128` SCVal.
     ///   - `StellarSDKError` variants from address/account construction on malformed inputs.
+    ///   - `CancellationError` when the task is cancelled during the simulation.
     public static func fetchBalance(
         contract: String,
         account: String
+    ) async throws -> Int128 {
+        try await fetchBalance(contract: contract, account: account, simulate: simulateOnRPC)
+    }
+
+    /// Fetches the balance like ``fetchBalance(contract:account:)`` through the
+    /// given simulation call.
+    static func fetchBalance(
+        contract: String,
+        account: String,
+        simulate: SimulationCall
     ) async throws -> Int128 {
         let transaction = try buildBalanceTransaction(
             contractAddress: contract,
             accountAddress: account
         )
-        let simulation = try await simulate(transaction: transaction)
+        let simulation = try await self.simulate(transaction: transaction, using: simulate)
         return try decodeI128Result(simulation)
     }
+
+    /// Sends a simulation request and returns the RPC response.
+    typealias SimulationCall = @Sendable (SimulateTransactionRequest) async -> SimulateTransactionResponseEnum
 
     // -------------------------------------------------------------------------
     // MARK: - Private: transaction construction
@@ -114,21 +128,26 @@ public enum SACBalanceFetcher {
     // MARK: - Private: simulation
     // -------------------------------------------------------------------------
 
-    /// Creates a short-lived `SorobanServer` from `DemoConfig.rpcURL`, sends the
-    /// simulation request, and returns the unwrapped success result.
+    /// Sends the request through a short-lived `SorobanServer` for `DemoConfig.rpcURL`.
+    private static func simulateOnRPC(_ request: SimulateTransactionRequest) async -> SimulateTransactionResponseEnum {
+        await SorobanServer(endpoint: DemoConfig.rpcURL).simulateTransaction(simulateTxRequest: request)
+    }
+
+    /// Sends the simulation request and returns the unwrapped success result.
     ///
-    /// - Throws: `BalanceFetchError.simulationFailed` on any RPC or contract error.
+    /// - Throws: `CancellationError` when the task was cancelled during the
+    ///   call, otherwise `BalanceFetchError.simulationFailed` on any RPC or
+    ///   contract error.
     private static func simulate(
-        transaction: Transaction
+        transaction: Transaction,
+        using simulate: SimulationCall
     ) async throws -> SimulateTransactionResponse {
-        let server = SorobanServer(endpoint: DemoConfig.rpcURL)
-        let simRequest = SimulateTransactionRequest(transaction: transaction)
-        let simResponse = await server.simulateTransaction(
-            simulateTxRequest: simRequest
-        )
+        let simResponse = await simulate(SimulateTransactionRequest(transaction: transaction))
+        // The SDK reports a cancelled request as a failure case; cancellation wins.
+        try Task.checkCancellation()
         switch simResponse {
         case .failure(let rpcError):
-            throw BalanceFetchError.simulationFailed(reason: rpcError.localizedDescription)
+            throw BalanceFetchError.simulationFailed(reason: rpcFailureMessage(rpcError))
         case .success(let simulation):
             if let simError = simulation.error {
                 throw BalanceFetchError.simulationFailed(reason: simError)

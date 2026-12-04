@@ -29,8 +29,9 @@ public func isUserCancellation(_ error: Error) -> Bool {
     }
     // Flow-typed errors are never user cancellations. Their descriptions can
     // embed user-entered data (e.g. an amount string containing "cancelled"),
-    // which the substring fallback would misclassify.
-    if error is ContextRuleFlowError {
+    // which the substring fallback would misclassify. A rule-selection error
+    // embeds SDK text about the account's rules, which is no cancellation either.
+    if error is ContextRuleFlowError || error is ContextRuleSelectionError {
         return false
     }
     return isUserCancellationByMessage(error.localizedDescription)
@@ -94,6 +95,69 @@ public func actionableMessage(for error: Error) -> String {
         return desc
     }
     return error.localizedDescription
+}
+
+// ============================================================================
+// MARK: - Readable Rule-Selection Errors
+// ============================================================================
+
+/// Explains that the SDK could not select one context rule for an operation,
+/// keeping the SDK error as its cause.
+public struct ContextRuleSelectionError: LocalizedError {
+
+    /// The SDK error this explanation wraps, unchanged.
+    public let cause: SmartAccountValidationException.InvalidInput
+
+    /// The explanation followed by the SDK message.
+    public var errorDescription: String? {
+        "The SDK could not select one context rule for this operation. " +
+        "This transaction was not submitted. \(cause.message)"
+    }
+}
+
+/// Runs `operation` and makes only the SDK's context-rule selection error
+/// readable, as a ``ContextRuleSelectionError``.
+///
+/// The SDK reports an automatic rule selection that found no candidate or more
+/// than one as an invalid input for `contextRuleIds`, before anything is
+/// submitted. Every other error, task cancellation included, passes unchanged.
+///
+/// - Parameters:
+///   - isolation: The caller's actor; `operation` runs on it.
+///   - operation: The SDK operation that selects context rules.
+/// - Returns: The result of `operation`.
+/// - Throws: ``ContextRuleSelectionError`` for a rule-selection failure, any
+///   other error of `operation` unchanged.
+public func withReadableRuleErrors<T>(
+    isolation: isolated (any Actor)? = #isolation,
+    _ operation: () async throws -> T
+) async throws -> T {
+    do {
+        return try await operation()
+    } catch let error as SmartAccountValidationException.InvalidInput
+        where error.message.hasPrefix("Invalid input for contextRuleIds:") {
+        throw ContextRuleSelectionError(cause: error)
+    }
+}
+
+// ============================================================================
+// MARK: - RPC Failure Messages
+// ============================================================================
+
+/// The message a failed Soroban RPC request carries.
+///
+/// `SorobanRpcRequestError` has no localized description of its own, so its
+/// `localizedDescription` is only the generic "The operation couldn't be
+/// completed" text.
+///
+/// - Parameter error: The failure the SDK reported for the request.
+func rpcFailureMessage(_ error: SorobanRpcRequestError) -> String {
+    switch error {
+    case .requestFailed(let message), .parsingResponseFailed(let message, _):
+        return message
+    case .errorResponse(let rpcError):
+        return rpcError.message ?? "RPC error \(rpcError.code)"
+    }
 }
 
 // ============================================================================

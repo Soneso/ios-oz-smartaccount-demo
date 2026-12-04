@@ -436,7 +436,7 @@ enum ContextRuleFixtures {
         credentialId: String = Self.credentialId
     ) -> DemoState {
         let state = DemoState()
-        state.setConnected(contractId: contractId, credentialId: credentialId, isDeployed: true)
+        state.applyConnection(contractId: contractId, credentialId: credentialId)
         return state
     }
 

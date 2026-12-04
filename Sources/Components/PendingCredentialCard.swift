@@ -19,11 +19,14 @@ import AppKit
 ///
 /// Displays the truncated credential ID (with optional nickname) and the
 /// truncated contract ID (or "Unknown" when nil). Provides two actions:
-/// - "Retry Deploy" (primary) — calls `onRetry`, shows "Deploying..." spinner.
-/// - "Delete" (outlined) — calls `onDelete` after a confirmation dialog.
+/// - "Retry Deploy" (primary): calls `onRetry` and shows the deployment's
+///   progress text, "Deploying..." until the first progress report. Hidden
+///   once the credential is the connected one, except while its own retry runs
+///   (see ``showsRetry(credentialId:isRetrying:connectedCredentialId:)``).
+/// - "Delete" (outlined): calls `onDelete` after a confirmation dialog.
 ///
 /// While the parent signals `isAnyActionActive`, both buttons are disabled so
-/// concurrent operations across cards are prevented.
+/// concurrent operations across cards and connection sections are prevented.
 ///
 /// Layout is shared between iOS and macOS. SwiftUI primitives only.
 public struct PendingCredentialCard: View {
@@ -37,11 +40,17 @@ public struct PendingCredentialCard: View {
     /// Optional inline error shown below the button row when a retry fails.
     private let inlineError: String?
 
-    /// Whether any action on any pending card is currently running.
+    /// Whether any action on the screen is currently running.
     ///
     /// When `true`, both buttons are disabled so concurrent actions on the same
     /// or different cards are prevented.
     private let isAnyActionActive: Bool
+
+    /// Whether the row shows "Retry Deploy".
+    private let showsRetry: Bool
+
+    /// Progress text of this row's running retry, or `nil` for every other row.
+    private let retryProgress: Binding<String?>?
 
     /// Called when the user taps "Retry Deploy".
     private let onRetry: @MainActor () async -> Void
@@ -70,20 +79,36 @@ public struct PendingCredentialCard: View {
     ///   - credential: The pending credential view model to display.
     ///   - inlineError: Optional error message shown below the buttons.
     ///   - isAnyActionActive: When `true`, both buttons are disabled.
+    ///   - showsRetry: Whether "Retry Deploy" is shown.
+    ///   - retryProgress: Progress text of this row's running retry; `nil` for
+    ///     rows that are not retrying.
     ///   - onRetry: Async closure invoked on the main actor when "Retry Deploy" is tapped.
     ///   - onDelete: Async closure invoked on the main actor when "Delete" is tapped.
     public init(
         credential: PendingCredentialInfo,
         inlineError: String?,
         isAnyActionActive: Bool,
+        showsRetry: Bool,
+        retryProgress: Binding<String?>?,
         onRetry: @escaping @MainActor () async -> Void,
         onDelete: @escaping @MainActor () async -> Void
     ) {
         self.credential = credential
         self.inlineError = inlineError
         self.isAnyActionActive = isAnyActionActive
+        self.showsRetry = showsRetry
+        self.retryProgress = retryProgress
         self.onRetry = onRetry
         self.onDelete = onDelete
+    }
+
+    /// Whether a row offers "Retry Deploy": while its own retry runs, and
+    /// otherwise only when its credential is not the connected one.
+    ///
+    /// A retry can connect the credential before the action ends, so the
+    /// running row keeps its button; a connected credential needs no retry.
+    static func showsRetry(credentialId: String, isRetrying: Bool, connectedCredentialId: String?) -> Bool {
+        isRetrying || credentialId != connectedCredentialId
     }
 
     // -------------------------------------------------------------------------
@@ -177,13 +202,20 @@ public struct PendingCredentialCard: View {
 
     private var buttonRow: some View {
         HStack(spacing: Self.buttonRowSpacing) {
-            retryButton
+            if showsRetry {
+                retryButton
+            }
             deleteButton
         }
     }
 
     private var retryButton: some View {
-        LoadingButton("Retry Deploy", loadingLabel: "Deploying...", style: .primary) { @MainActor in
+        LoadingButton(
+            "Retry Deploy",
+            loadingLabel: "Deploying...",
+            progressBinding: retryProgress,
+            style: .primary
+        ) { @MainActor in
             await onRetry()
         }
         .disabled(isAnyActionActive)

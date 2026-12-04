@@ -81,21 +81,24 @@ public protocol LatestLedgerSource: Sendable {
 /// screen for the lifetime of a builder session.
 public struct SorobanLatestLedgerSource: LatestLedgerSource, Sendable {
 
-    private let rpcUrl: String
+    private let getLatestLedger: @Sendable () async -> GetLatestLedgerResponseEnum
 
     public init(rpcUrl: String) {
-        self.rpcUrl = rpcUrl
+        self.init { await SorobanServer(endpoint: rpcUrl).getLatestLedger() }
+    }
+
+    /// Creates a source that reads the latest ledger through `getLatestLedger`.
+    init(getLatestLedger: @escaping @Sendable () async -> GetLatestLedgerResponseEnum) {
+        self.getLatestLedger = getLatestLedger
     }
 
     public func latestLedgerSequence() async throws -> UInt32 {
-        let server = SorobanServer(endpoint: rpcUrl)
-        let response = await server.getLatestLedger()
-        switch response {
+        switch await getLatestLedger() {
         case .success(let payload):
             return payload.sequence
         case .failure(let error):
             throw ContextRuleFlowError.latestLedgerFetchFailed(
-                reason: ActivityLogState.redact(error.localizedDescription)
+                reason: ActivityLogState.redact(rpcFailureMessage(error))
             )
         }
     }
@@ -283,14 +286,16 @@ extension ContextRuleFlow {
                 ed25519Secrets: ed25519Secrets,
                 manager: demoState.externalSigners
             ) {
-                try await manager.addContextRule(
-                    contextType: contextType,
-                    name: name,
-                    validUntil: validUntil,
-                    signers: signers,
-                    policies: policiesMap,
-                    selectedSigners: built
-                )
+                try await withReadableRuleErrors {
+                    try await manager.addContextRule(
+                        contextType: contextType,
+                        name: name,
+                        validUntil: validUntil,
+                        signers: signers,
+                        policies: policiesMap,
+                        selectedSigners: built
+                    )
+                }
             }
         } catch let MultiSignerRegistrationError.invalidDelegatedSigner(expected) {
             throw ContextRuleFlowError.invalidDelegatedSigner(expected)

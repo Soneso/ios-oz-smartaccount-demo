@@ -4,8 +4,8 @@ This is the authoritative guide for running the full agent-signer flow against
 this iOS/macOS demo: an autonomous agent acts under a scoped, user-delegated
 Ed25519 authority; its over-limit call is rejected on-chain; it escalates to a
 coordination server; the user reviews and approves in the app; the call is
-re-submitted under the user's Default rule; and the agent learns the outcome by
-polling.
+signed with the owner's passkey and the SDK selects the authorizing context
+rule; and the agent learns the outcome by polling.
 
 The subsystem is all-Swift. Three processes cooperate, and all of them are
 Swift: a Hummingbird coordination server, a Swift reference agent run with
@@ -61,6 +61,7 @@ produced during the flow and copied between processes.
 | Coordination URL | binds `0.0.0.0:<port>` (`--port`/`PORT`, default 8787) | `AGENT_COORDINATION_URL` | `COORDINATION_URL` env (default `http://localhost:8787`) | agent posts and app polls the same server |
 | Coordination token | `--token`/`COORDINATION_TOKEN` (required) | `AGENT_COORDINATION_TOKEN` | `COORDINATION_TOKEN` env (default `dev-token-change-me`) | every `/requests*` call is bearer-authenticated |
 | Network passphrase | — | `AGENT_NETWORK_PASSPHRASE` | `DemoConfig` default | same network (defaults match) |
+| Account builds | N/A | `AgentDefaults.acceptedWasmHashes` plus a configured `AGENT_ACCOUNT_WASM_HASH` | `DemoConfig.acceptedWasmHashes` | both accept current `c514d35e...` (v0.8.0, PREIMAGE_V1) and `86b49fe0...` (v0.7.0, LEGACY_CONCAT via `authDigestSchemes`) |
 | RPC URL | — | `AGENT_RPC_URL` | `DemoConfig` default | same testnet RPC (defaults match) |
 | Ed25519 verifier | — | `AGENT_ED25519_VERIFIER` | `DemoConfig` default | the external Ed25519 signer verifies against the same verifier contract |
 | Smart account | — | `AGENT_SMART_ACCOUNT` (`C...`) | the connected account's "Contract address" | the agent connects to the account it was delegated on |
@@ -71,8 +72,10 @@ produced during the flow and copied between processes.
 | Destination | — | `AGENT_DESTINATION` (`G...`/`C...`) | — | the transfer recipient |
 | Relayer URL | — | `AGENT_RELAYER_URL` | `DemoConfig` default | gasless submission via the same relayer (defaults match) |
 
-Because the agent's static defaults already mirror the app, a normal run only
-sets the per-run identity values (`AGENT_SMART_ACCOUNT`, `AGENT_SECRET_SEED`,
+The agent's accepted builds and digest map mirror the app. A custom build
+outside the SDK table needs an entry in `AgentDefaults.authDigestSchemes`;
+otherwise kit construction fails with the SDK's configuration message. A normal
+run only sets the per-run identity values (`AGENT_SMART_ACCOUNT`, `AGENT_SECRET_SEED`,
 `AGENT_DESTINATION`) plus an over-cap `AGENT_AMOUNT`.
 
 ## Step 0 — Start the coordination server (preflight)
@@ -175,14 +178,17 @@ caps its spend with a spending-limit policy, and expires on its own via
 
 Copy the value the agent needs from the app's wallet status card: the account
 **Contract address** (`C...`). The agent connects headlessly by contract address
-alone — it holds no passkey credential.
+alone; it holds no passkey credential. Connection verifies deployment and
+accepted code; a refused build raises `SmartAccountWalletException.CodeNotAccepted`
+(2005) and aborts the run without escalation.
 
 ## Step 3 — Configure and run the agent so its call is rejected
 
 Set `AGENT_AMOUNT` ABOVE the cap from step 2 so the spending-limit policy
 rejects the call. The agent connects headlessly, registers its Ed25519 key as an
 external signer, attempts the scoped `transfer`, classifies the rejection,
-escalates it, and polls. Run it from `reference_agent/`:
+escalates it, and polls. A rule or code refusal during the scoped call returns
+`.callFailed` without escalation. Run it from `reference_agent/`:
 
 ```sh
 cd reference_agent
@@ -210,17 +216,23 @@ iOS, the toolbar button on macOS — which shows the pending count:
 1. The pending escalation appears with the decoded call (target, function,
    recipient, amount) and the rejection reason. The decoded amount is
    authoritative; the server's `amount` field is display-only.
-2. **Approve** it. The app re-submits the exact same call under the user's
-   **Default rule** (single-signer passkey, gasless via the relayer) and reports
-   the resulting transaction hash back to the coordination server
-   (`POST /requests/{id}/approve`). Rejecting instead posts
-   `POST /requests/{id}/reject`.
+2. **Approve** it. The app rebuilds the exact same call, signs with the
+   owner's passkey, and lets the SDK select the authorizing context rule
+   (gasless via the relayer), then reports the resulting transaction hash back
+   to the coordination server (`POST /requests/{id}/approve`). Rejecting
+   instead posts `POST /requests/{id}/reject`.
+
+Within a signer-matching tier, a specific rule takes precedence over a Default
+rule. A lone candidate is chosen whatever its signers. If the SDK cannot select
+one rule (error 7003), this transaction is not submitted and the inbox request
+stays pending.
 
 ## Step 5 — The agent learns the outcome
 
 The agent's poll sees the request resolve to `approved` with the `resultHash`
 and returns `.escalationApproved(requestId, resultHash, errorCode)`. The agent
-does NOT re-submit — the app did, under the Default rule. A rejection in the
+does NOT re-submit: the app signed with the owner's passkey and the SDK
+selected the rule. A rejection in the
 inbox returns `.escalationRejected(...)`; no resolution within the poll budget
 (`AGENT_POLL_INTERVAL_SECONDS` × `AGENT_POLL_MAX_ATTEMPTS`, default 3s × 40 ≈
 2 min) returns `.escalationPending(...)`.
@@ -240,8 +252,10 @@ inbox returns `.escalationRejected(...)`; no resolution within the poll budget
   at or below the delegated cap, so the spending-limit policy permits it. Raise
   `AGENT_AMOUNT` above the cap, or lower the cap in a new delegation. Also
   confirm `AGENT_TOKEN_CONTRACT` matches the token the rule scopes.
-- **Account mismatch / agent cannot connect or sign.** `AGENT_SMART_ACCOUNT`
-  must be the exact "Contract address" of the account you delegated on in
+- **Account mismatch / agent cannot connect or sign.** A refused account build
+  (2005) aborts connection; rule or code refusal during the scoped call returns
+  `.callFailed`. Neither escalates. Confirm the build is accepted and its
+  digest is configured. `AGENT_SMART_ACCOUNT` must be the exact "Contract address" of the account you delegated on in
   step 2, and the agent's 64-hex public key (derived from `AGENT_SECRET_SEED`)
   must be the key you pasted into Delegate to Agent. Re-derive it with
   `AGENT_PRINT_KEY=true AGENT_SECRET_SEED=<64-hex> swift run reference-agent`

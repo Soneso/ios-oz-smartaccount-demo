@@ -155,7 +155,7 @@ enum InboxFixtures {
     @MainActor
     static func connectedState() -> DemoState {
         let state = DemoState()
-        state.setConnected(contractId: smartAccount, credentialId: "cred", isDeployed: true)
+        state.applyConnection(contractId: smartAccount, credentialId: "cred")
         return state
     }
 

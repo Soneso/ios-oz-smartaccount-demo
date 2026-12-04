@@ -39,7 +39,7 @@ public enum ContextTypeOption: String, CaseIterable, Sendable {
     public var description: String {
         switch self {
         case .defaultRule:
-            return "Matches any operation that does not match a more specific rule"
+            return "Fallback within a signer-matching tier; a specific rule takes precedence"
         case .callContract:
             return "Matches invocations to a specific contract address"
         case .createContract:

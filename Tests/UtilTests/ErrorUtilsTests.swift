@@ -211,3 +211,67 @@ struct ErrorUtilsTests {
         #expect(isNonBlank(" x "))
     }
 }
+
+// ============================================================================
+// MARK: - withReadableRuleErrors
+// ============================================================================
+
+@Suite("ErrorUtils: withReadableRuleErrors")
+struct ReadableRuleErrorsTests {
+
+    @Test("A context-rule selection error gets the explanation and keeps the SDK error as its cause")
+    func ruleSelectionErrorIsExplained() async throws {
+        let sdkError = SmartAccountValidationException.invalidInput(
+            field: "contextRuleIds",
+            reason: "Unable to resolve a unique context rule for callContract. "
+                + "Pass the rule IDs through resolveContextRuleIds. Matched 2 rules: 1, 3."
+        )
+
+        let error = await #expect(throws: ContextRuleSelectionError.self) {
+            try await withReadableRuleErrors { throw sdkError }
+        }
+
+        #expect(error?.cause === sdkError)
+        #expect(error?.errorDescription == "The SDK could not select one context rule for this operation. "
+            + "This transaction was not submitted. \(sdkError.message)")
+    }
+
+    @Test("Other errors pass unchanged: another invalid input and a non-SDK error with the same text")
+    func unrelatedErrorsPassUnchanged() async throws {
+        let otherInput = SmartAccountValidationException.invalidInput(field: "amount", reason: "Must be positive")
+        let lookalike = ReferenceError("Invalid input for contextRuleIds: unrelated")
+
+        let thrownInput = await #expect(throws: SmartAccountValidationException.InvalidInput.self) {
+            try await withReadableRuleErrors { throw otherInput }
+        }
+        let thrownLookalike = await #expect(throws: ReferenceError.self) {
+            try await withReadableRuleErrors { throw lookalike }
+        }
+
+        #expect(thrownInput === otherInput)
+        #expect(thrownLookalike === lookalike)
+    }
+
+    @Test("Task cancellation passes unchanged")
+    func cancellationPassesUnchanged() async {
+        await #expect(throws: CancellationError.self) {
+            try await withReadableRuleErrors { throw CancellationError() }
+        }
+    }
+
+    @Test("A rule-selection error is never a user cancellation, whatever the SDK text says")
+    func ruleSelectionErrorIsNoUserCancellation() {
+        let error = ContextRuleSelectionError(cause: SmartAccountValidationException.invalidInput(
+            field: "contextRuleIds",
+            reason: "Unable to resolve a unique context rule for callContract. Matched 2 rules: 1 (cancelled plan), 3."
+        ))
+
+        #expect(!isUserCancellation(error))
+    }
+
+    @Test("The wrapped operation's value is returned")
+    func valuePassesThrough() async throws {
+        let value = try await withReadableRuleErrors { 42 }
+        #expect(value == 42)
+    }
+}

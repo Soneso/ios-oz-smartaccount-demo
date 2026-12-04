@@ -14,17 +14,16 @@ import SwiftUI
 /// Displayed in the `NavigationSplitView` detail pane when "Dashboard" is
 /// selected in the sidebar.
 ///
-/// Renders one of three state branches driven by `DemoState`:
+/// Renders one of two state branches driven by `DemoState`, which mirrors the
+/// kit's connection. The kit connects only to deployed wallets that run an
+/// accepted build; pending wallets are deployed from the creation result or
+/// from Pending Deployments on the Connect Wallet screen.
 ///
 /// - **Not Connected:** Shows a "No wallet connected" placeholder. The macOS
 ///   sidebar already exposes "Create Wallet" and "Connect Wallet" so no
 ///   additional CTAs are shown in the detail pane.
 ///
-/// - **Connected + Not Deployed:** Shows `WalletStatusCard` with contract
-///   address, credential ID, and an embedded `UndeployedWalletWarningCard`.
-///   Also shows the `ActivityLogCard`.
-///
-/// - **Connected + Deployed:** Shows `WalletStatusCard` with contract address,
+/// - **Connected:** Shows `WalletStatusCard` with contract address,
 ///   credential ID, balance, and "Disconnect". Navigation on macOS lives in the
 ///   sidebar, so no navigation grid is injected into `WalletStatusCard`.
 ///   Also shows the `ActivityLogCard`.
@@ -141,7 +140,6 @@ struct MainScreen: View {
             WalletStatusCard(
                 onRefresh: refreshBalances,
                 onDisconnect: disconnect,
-                onDeploy: deployPending,
                 snackbarMessage: $snackbarMessage
             ) {
                 EmptyView()
@@ -163,13 +161,9 @@ struct MainScreen: View {
         await resolvedFlow().refreshBalances()
     }
 
-    private func deployPending() async throws {
-        guard let credentialId = demoState.credentialId else { return }
-        try await resolvedFlow().deployPendingAndProvision(credentialId: credentialId)
-    }
-
     private func disconnect() async {
-        await resolvedFlow().disconnect()
+        // disconnect() throws only CancellationError; a cancelled disconnect ends silently.
+        try? await resolvedFlow().disconnect()
     }
 
     // -------------------------------------------------------------------------

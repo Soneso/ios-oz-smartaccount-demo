@@ -126,13 +126,12 @@ enum ApproveFixtures {
     static let spenderC = "CAW2Z46INPO5VIJEILMYSSEOLBVJIIII5GOE3TN5EUURSRM2FJCF7AJ6"
     static let txHash = "deadbeef01020304deadbeef01020304deadbeef01020304deadbeef01020304"
 
-    /// Builds a `DemoState` connected with deployed=true and an admin DEMO contract.
+    /// Builds a `DemoState` connected to the smart account with an admin DEMO contract.
     static func connectedState() -> DemoState {
         let state = DemoState()
-        state.setConnected(
+        state.applyConnection(
             contractId: smartAccountContractId,
-            credentialId: credentialId,
-            isDeployed: true
+            credentialId: credentialId
         )
         state.setDemoTokenContractId(demoTokenContract)
         state.setDemoTokenBalance("100.0")

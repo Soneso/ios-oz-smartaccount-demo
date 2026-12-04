@@ -23,6 +23,18 @@ public enum AgentDefaults {
     public static let accountWasmHash =
         "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
 
+    /// WASM hash of the v0.7.0 smart-account build.
+    private static let legacyAccountWasmHash =
+        "86b49fe03f7df0ad1c2a28bd8361b923ab57096e09f397f92f0c00ae3bd06d28"
+
+    /// Account builds accepted by the demo: current v0.8.0, then v0.7.0.
+    public static let acceptedWasmHashes = [accountWasmHash, legacyAccountWasmHash]
+
+    /// Digest for v0.7.0; the SDK table supplies the preimage digest for the current build.
+    public static let authDigestSchemes: [String: OZAuthDigestScheme] = [
+        legacyAccountWasmHash: .legacyConcat
+    ]
+
     /// WebAuthn (secp256r1) signature verifier contract address. Required by
     /// `OZSmartAccountConfig` even though the headless agent never signs with a
     /// passkey.
@@ -102,7 +114,10 @@ public struct AgentConfig: Sendable, Equatable {
     /// Stellar network passphrase.
     public let networkPassphrase: String
 
-    /// 64-character hex WASM hash of the smart-account contract.
+    /// 64-character hex WASM hash of the smart-account contract, added to
+    /// `AgentDefaults.acceptedWasmHashes` when absent. A build outside the
+    /// SDK's digest table needs an entry in `AgentDefaults.authDigestSchemes`;
+    /// otherwise the kit configuration fails.
     public let accountWasmHash: String
 
     /// WebAuthn signature verifier contract address (C-address).

@@ -9,6 +9,7 @@ import Foundation
 #else
 @testable import SmartAccountDemoMacLib
 #endif
+import stellarsdk
 import Testing
 
 // ============================================================================
@@ -18,50 +19,73 @@ import Testing
 @Suite("WalletConnectionFlow: Path A — Auto Connect")
 struct WalletConnectionAutoConnectTests {
 
-    // Test 1: Auto-connect with session — Connected, isDeployed=true
-    @Test("Auto-connect with session — DemoState connected, isDeployed true, no picker")
+    @Test("Auto-connect with session: DemoState mirrors the kit, balances refreshed, no picker")
     @MainActor
     func autoConnectSessionRestored() async throws {
         let ops = MockConnectionOperations()
         ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult(restoredFromSession: true)
-        ops.contextRulesCount = 1
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection()
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
         let result = try await deps.flow.autoConnect()
 
-        guard case .connected(let credId, let contractId, let isDeployed, let restored) = result else {
-            Issue.record("Expected .connected result")
-            return
-        }
-        #expect(credId == WalletConnectionFixtures.credentialId)
-        #expect(contractId == WalletConnectionFixtures.contractId)
-        #expect(isDeployed == true)
-        #expect(restored == true)
-        #expect(deps.state.isConnected == true)
+        #expect(result == WalletConnectionFixtures.makeConnectedResult(restoredFromSession: true))
         #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
+        #expect(deps.state.credentialId == WalletConnectionFixtures.credentialId)
+        #expect(deps.state.xlmBalance == "100.0")
+        #expect(deps.balances.reads.map(\.account) == [WalletConnectionFixtures.contractId])
         #expect(ops.connectWalletCallCount == 1)
         #expect(ops.lastConnectOptions?.prompt == true)
-        let hasSuccess = deps.log.entries.contains { $0.level == .success }
-        #expect(hasSuccess)
+        #expect(deps.log.entries.contains { $0.level == .success && $0.message == "Restored from saved session." })
     }
 
-    // Test 2: Auto-connect, contract not deployed on-chain
-    @Test("Auto-connect — context rule probe throws, isDeployed=false")
+    @Test("A refused account build clears the connection and propagates the SDK error")
     @MainActor
-    func autoConnectContractNotDeployed() async throws {
+    func codeRefusalClearsConnection() async throws {
+        let refusal = SmartAccountWalletException.CodeNotAccepted(message: "refused build")
         let ops = MockConnectionOperations()
-        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult(restoredFromSession: false)
-        ops.contextRulesError = MockNetworkConnectionError()
+        ops.connectWalletError = refusal
+        ops.connectionAfterConnect = .disconnected
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
+
+        let thrown = await #expect(throws: SmartAccountWalletException.CodeNotAccepted.self) {
+            _ = try await deps.flow.autoConnect()
+        }
+
+        #expect(thrown === refusal)
+        WalletConnectionFixtures.expectDisconnected(deps.state)
+        #expect(deps.balances.reads.isEmpty)
+    }
+
+    @Test("An ambiguous result after the kit dropped its restored session clears the connection")
+    @MainActor
+    func ambiguousAfterDroppedRestoreClearsConnection() async throws {
+        let ops = MockConnectionOperations()
+        ops.connectWalletResult = WalletConnectionFixtures.makeAmbiguousResult()
+        ops.connectionAfterConnect = .disconnected
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
 
         let result = try await deps.flow.autoConnect()
 
-        guard case .connected(_, _, let isDeployed, _) = result else {
-            Issue.record("Expected .connected result")
-            return
-        }
-        #expect(isDeployed == false)
-        #expect(deps.state.isDeployed == false)
+        #expect(result == WalletConnectionFixtures.makeAmbiguousResult())
+        WalletConnectionFixtures.expectDisconnected(deps.state)
+    }
+
+    @Test("A nil result after the kit dropped its restored session clears the connection")
+    @MainActor
+    func nilAfterDroppedRestoreClearsConnection() async throws {
+        let ops = MockConnectionOperations()
+        ops.connectWalletResult = nil
+        ops.connectionAfterConnect = .disconnected
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
+
+        let result = try await deps.flow.autoConnect()
+
+        #expect(result == nil)
+        WalletConnectionFixtures.expectDisconnected(deps.state)
     }
 
     // Test: nil returned from connectWallet — no state change
@@ -79,6 +103,24 @@ struct WalletConnectionAutoConnectTests {
         let hasInfo = deps.log.entries.contains { $0.level == .info }
         #expect(hasInfo)
     }
+
+    @Test("Cancellation during the balance refresh after connecting propagates")
+    @MainActor
+    func cancellationDuringRefreshPropagates() async throws {
+        let ops = MockConnectionOperations()
+        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection()
+        let balances = FakeBalanceFetcher()
+        balances.errors[DemoConfig.nativeTokenContract] = CancellationError()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops, balances: balances)
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await deps.flow.autoConnect()
+        }
+
+        #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
+        #expect(!deps.log.entries.contains { $0.level == .error })
+    }
 }
 
 // ============================================================================
@@ -95,16 +137,12 @@ struct WalletConnectionIndexerTests {
         let ops = MockConnectionOperations()
         ops.authResult = WalletConnectionFixtures.makeAuthResult()
         ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
-        ops.contextRulesCount = 1
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection()
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
         let result = try await deps.flow.connectViaIndexer()
 
-        guard case .connected(let credId, _, _, _) = result else {
-            Issue.record("Expected .connected result")
-            return
-        }
-        #expect(credId == WalletConnectionFixtures.credentialId)
+        #expect(result == WalletConnectionFixtures.makeConnectedResult())
         #expect(deps.state.isConnected == true)
         #expect(ops.authCallCount == 1)
         #expect(ops.connectWalletCallCount == 1)
@@ -159,26 +197,21 @@ struct WalletConnectionIndexerTests {
 struct WalletConnectionAddressTests {
 
     // Test 6: Valid C-address — Connected
-    @Test("Valid C-address — DemoState connected, isDeployed true")
+    @Test("Valid C-address: DemoState mirrors the connected kit")
     @MainActor
     func validAddressConnects() async throws {
         let ops = MockConnectionOperations()
         ops.authResult = WalletConnectionFixtures.makeAuthResult()
         ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
-        ops.contextRulesCount = 2
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection()
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
         let result = try await deps.flow.connectWithAddress(
             contractAddress: WalletConnectionFixtures.contractId
         )
 
-        guard case .connected(_, let contractId, let isDeployed, _) = result else {
-            Issue.record("Expected .connected result")
-            return
-        }
-        #expect(contractId == WalletConnectionFixtures.contractId)
-        #expect(isDeployed == true)
-        #expect(deps.state.isConnected == true)
+        #expect(result == WalletConnectionFixtures.makeConnectedResult())
+        #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
         #expect(ops.authCallCount == 1)
         #expect(ops.connectWalletCallCount == 1)
         #expect(ops.lastConnectOptions?.contractId == WalletConnectionFixtures.contractId)
@@ -194,7 +227,6 @@ struct WalletConnectionAddressTests {
             credentialId: WalletConnectionFixtures.credentialId2
         )
         ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
-        ops.contextRulesCount = 1
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
         _ = try await deps.flow.connectWithAddress(
@@ -220,129 +252,6 @@ struct WalletConnectionAddressTests {
 
         #expect(result == nil)
         #expect(deps.state.isConnected == false)
-    }
-}
-
-// ============================================================================
-// MARK: - Path D: Pending Deployments
-// ============================================================================
-
-@Suite("WalletConnectionFlow: Path D — Pending Deployments")
-struct WalletConnectionPendingTests {
-
-    // Test 9: Retry success
-    @Test("Retry deploy success — DemoState connected, deployed")
-    @MainActor
-    func retryDeploySuccess() async throws {
-        let ops = MockConnectionOperations()
-        ops.deployResult = WalletConnectionFixtures.makeDeployPendingResult()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        let result = try await deps.flow.retryPendingDeploy(
-            credentialId: WalletConnectionFixtures.credentialId
-        )
-
-        guard case .connected(let credId, let contractId, let isDeployed, _) = result else {
-            Issue.record("Expected .connected result")
-            return
-        }
-        #expect(credId == WalletConnectionFixtures.credentialId)
-        #expect(contractId == WalletConnectionFixtures.contractId)
-        #expect(isDeployed == true)
-        #expect(deps.state.isConnected == true)
-        #expect(deps.state.isDeployed == true)
-        #expect(ops.deployCallCount == 1)
-        #expect(ops.lastDeployCredentialId == WalletConnectionFixtures.credentialId)
-    }
-
-    // Test 10: Retry failure — throws, no state change
-    @Test("Retry deploy failure — throws, no DemoState change")
-    @MainActor
-    func retryDeployFails() async throws {
-        let ops = MockConnectionOperations()
-        ops.deployError = MockNetworkConnectionError()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        await #expect(throws: (any Error).self) {
-            _ = try await deps.flow.retryPendingDeploy(
-                credentialId: WalletConnectionFixtures.credentialId
-            )
-        }
-        #expect(deps.state.isConnected == false)
-    }
-
-    // Test 10b: Retry failure — DemoState reconciled to disconnected even if previously connected
-    @Test("Retry deploy failure — DemoState reconciled to disconnected")
-    @MainActor
-    func retryDeployFailureReconcilesDemoState() async {
-        let ops = MockConnectionOperations()
-        ops.deployError = MockNetworkConnectionError()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        // Pre-set connected state to simulate SDK having pre-set it before submission fails.
-        deps.state.setConnected(
-            contractId: WalletConnectionFixtures.contractId,
-            credentialId: WalletConnectionFixtures.credentialId,
-            isDeployed: false
-        )
-        #expect(deps.state.isConnected == true)
-
-        await #expect(throws: (any Error).self) {
-            _ = try await deps.flow.retryPendingDeploy(
-                credentialId: WalletConnectionFixtures.credentialId
-            )
-        }
-        #expect(deps.state.isConnected == false)
-    }
-
-    // Test 11: Delete success — returns true
-    @Test("Delete pending credential — returns true, no state mutation")
-    @MainActor
-    func deletePendingSuccess() async {
-        let ops = MockConnectionOperations()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        let success = await deps.flow.deletePendingCredential(
-            credentialId: WalletConnectionFixtures.credentialId
-        )
-
-        #expect(success == true)
-        #expect(ops.deleteCallCount == 1)
-        #expect(ops.lastDeleteCredentialId == WalletConnectionFixtures.credentialId)
-    }
-
-    // Delete failure — returns false
-    @Test("Delete pending credential — SDK throws, returns false")
-    @MainActor
-    func deletePendingFailure() async {
-        let ops = MockConnectionOperations()
-        ops.deleteError = MockNetworkConnectionError()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        let success = await deps.flow.deletePendingCredential(
-            credentialId: WalletConnectionFixtures.credentialId
-        )
-
-        #expect(success == false)
-        let hasError = deps.log.entries.contains { $0.level == .error }
-        #expect(hasError)
-    }
-
-    // Load pending credentials
-    @Test("loadPendingCredentials — returns all pending from operations")
-    @MainActor
-    func loadPendingCredentials() async throws {
-        let ops = MockConnectionOperations()
-        ops.pendingCredentials = [
-            WalletConnectionFixtures.makePendingCredential(credentialId: WalletConnectionFixtures.credentialId),
-            WalletConnectionFixtures.makePendingCredential(credentialId: WalletConnectionFixtures.credentialId2)
-        ]
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        let pending = try await deps.flow.loadPendingCredentials()
-
-        #expect(pending.count == 2)
-        #expect(pending[0].credentialId == WalletConnectionFixtures.credentialId)
     }
 }
 
@@ -419,7 +328,7 @@ struct WalletConnectionFinalizeTests {
     func finalizeAmbiguousNoReauth() async throws {
         let ops = MockConnectionOperations()
         ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
-        ops.contextRulesCount = 1
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection()
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
         let result = try await deps.flow.finalizeAmbiguous(
@@ -432,48 +341,5 @@ struct WalletConnectionFinalizeTests {
         #expect(ops.connectWalletCallCount == 1)
         #expect(ops.lastConnectOptions?.credentialId == WalletConnectionFixtures.credentialId)
         #expect(ops.lastConnectOptions?.contractId == WalletConnectionFixtures.contractId)
-    }
-}
-
-// ============================================================================
-// MARK: - Deployment probe
-// ============================================================================
-
-@Suite("WalletConnectionFlow: isDeployed probe")
-struct WalletConnectionDeployedProbeTests {
-
-    // isDeployed = true when contextRulesCount succeeds
-    @Test("Context rules count succeeds — isDeployed true")
-    @MainActor
-    func isDeployedTrue() async throws {
-        let ops = MockConnectionOperations()
-        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
-        ops.contextRulesCount = 3
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        let result = try await deps.flow.autoConnect()
-        guard case .connected(_, _, let isDeployed, _) = result else {
-            Issue.record("Expected .connected")
-            return
-        }
-        #expect(isDeployed == true)
-    }
-
-    // isDeployed = false when RPC throws
-    @Test("Context rules count throws — isDeployed false, no error propagation")
-    @MainActor
-    func isDeployedFalseOnRpcThrow() async throws {
-        let ops = MockConnectionOperations()
-        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
-        ops.contextRulesError = MockNetworkConnectionError()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        let result = try await deps.flow.autoConnect()
-        guard case .connected(_, _, let isDeployed, _) = result else {
-            Issue.record("Expected .connected")
-            return
-        }
-        #expect(isDeployed == false)
-        #expect(deps.state.isDeployed == false)
     }
 }

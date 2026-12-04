@@ -10,46 +10,93 @@ import stellarsdk
 // MARK: - WalletCreationResult
 // ============================================================================
 
-/// Successful outcome of a wallet creation attempt.
+/// Outcome of a wallet creation attempt that did not throw.
 ///
-/// All fields are populated when `WalletCreationFlow.createWallet(...)` returns
-/// without throwing. When `autoSubmit` was `false`, `isDeployed` is `false` and
-/// the user must trigger deployment later via the Deploy Now button.
-public struct WalletCreationResult: Sendable {
+/// See ``outcome`` for the three cases the creation screen renders.
+public struct WalletCreationResult: Sendable, Equatable {
 
-    /// Smart account contract address (`C…` strkey) of the newly created wallet.
+    /// Smart account contract address (`C…` strkey); derived from the
+    /// credential while deployment is pending.
     public let contractAddress: String
 
     /// Base64URL-encoded WebAuthn credential identifier.
     public let credentialId: String
 
-    /// `true` when the deploy transaction was submitted and confirmed on-chain
-    /// (`autoSubmit == true`); `false` when deployment is pending.
+    /// `true` only for an ordinary deployed success: the SDK returned the
+    /// deploy transaction hash, or a later deployment of this result succeeded.
     public let isDeployed: Bool
 
-    /// XLM balance display string fetched immediately after creation, or `nil`
-    /// when the balance fetch did not succeed (e.g. unfunded, no kit).
+    /// XLM balance display string after deployment; `nil` while deployment is
+    /// pending or when the balance read failed.
     public let xlmBalance: String?
 
-    /// DEMO token balance display string fetched after the mint step, or `nil`
-    /// when no DEMO contract was reached (no mint, or mint failed non-fatally).
+    /// DEMO token balance display string after the mint step, or `nil` when no
+    /// DEMO contract was reached (no mint, or mint failed non-fatally).
     public let demoTokenBalance: String?
 
-    /// On-chain transaction hash of the deploy transaction, or `nil` when the
-    /// contract was not deployed (pending deployment path) or the SDK did not
-    /// return a hash for the submission.
+    /// On-chain transaction hash of the deploy transaction; `nil` while
+    /// deployment is pending and after a confirmed deployment whose later step
+    /// failed.
     public let transactionHash: String?
+
+    /// `nil` unless the network confirmed the deployment and a later step
+    /// failed; holds the message to display.
+    public let laterStepError: String?
+
+    /// Creates a result.
+    public init(
+        contractAddress: String,
+        credentialId: String,
+        isDeployed: Bool,
+        xlmBalance: String?,
+        demoTokenBalance: String?,
+        transactionHash: String?,
+        laterStepError: String? = nil
+    ) {
+        self.contractAddress = contractAddress
+        self.credentialId = credentialId
+        self.isDeployed = isDeployed
+        self.xlmBalance = xlmBalance
+        self.demoTokenBalance = demoTokenBalance
+        self.transactionHash = transactionHash
+        self.laterStepError = laterStepError
+    }
+
+    /// The outcome the creation screen renders; a later-step failure takes
+    /// precedence over `isDeployed`.
+    public var outcome: WalletCreationOutcome {
+        if let laterStepError {
+            return .confirmedWithLaterFailure(message: laterStepError)
+        }
+        return isDeployed ? .deployed : .pending
+    }
+}
+
+/// The three outcomes of a wallet creation, including a later deployment of
+/// the same result.
+public enum WalletCreationOutcome: Sendable, Equatable {
+
+    /// The wallet is deployed and connected.
+    case deployed
+
+    /// The network confirmed the deployment and the kit connected, but a later
+    /// step failed; no Deploy action is offered.
+    case confirmedWithLaterFailure(message: String)
+
+    /// The passkey is registered and the deployment signed but not submitted;
+    /// the wallet is not connected and can be deployed later.
+    case pending
 }
 
 // ============================================================================
 // MARK: - WalletCreationError
 // ============================================================================
 
-/// Errors that can be thrown by `WalletCreationFlow.createWallet(...)`.
+/// Local errors thrown by `WalletCreationFlow.createWallet(...)` and the
+/// creation screen; SDK errors propagate unchanged.
 ///
 /// Each case has an `errorDescription` suitable for display in an error banner
-/// or the activity log. Cases are ordered from most-recoverable (user action
-/// needed) to least-recoverable (SDK/network failure).
+/// or the activity log.
 public enum WalletCreationError: Error, Sendable {
 
     /// The username field failed local validation before any SDK call was made.
@@ -57,12 +104,6 @@ public enum WalletCreationError: Error, Sendable {
     /// Trigger: username is empty or whitespace-only.
     /// Recovery: user corrects the input and retries.
     case invalidUsername(reason: String)
-
-    /// The user dismissed the passkey ceremony sheet before completing it.
-    ///
-    /// Trigger: `WebAuthnException` whose message contains "cancel" or "abort".
-    /// Recovery: show a neutral "cancelled" message; re-enable the Create button.
-    case userCanceled
 
     /// The demo-layer credential public key format check failed.
     ///
@@ -73,10 +114,9 @@ public enum WalletCreationError: Error, Sendable {
     /// Recovery: surfaced as an error banner; user may retry.
     case webAuthnKeyFormatInvalid(reason: String)
 
-    /// The SDK `createWallet` call threw an error that is not a user cancellation
-    /// or a credential format failure.
+    /// Creation could not start.
     ///
-    /// Trigger: network error, RPC failure, storage failure, deploy failure, etc.
+    /// Trigger: a creation is already in progress, or the screen has no kit.
     /// Recovery: `underlying.errorDescription` is shown; user may retry.
     case creationFailed(underlying: Error)
 }
@@ -87,8 +127,6 @@ extension WalletCreationError: LocalizedError {
         switch self {
         case .invalidUsername(let reason):
             return "Invalid username: \(reason)"
-        case .userCanceled:
-            return "Passkey registration cancelled by user"
         case .webAuthnKeyFormatInvalid(let reason):
             return "Passkey key format invalid: \(reason)"
         case .creationFailed(let underlying):
@@ -180,12 +218,21 @@ public struct WalletOperationsAdapter: WalletOperationsType, Sendable {
 /// also prevents concurrent taps; the flag is an additional safeguard for
 /// callers outside the screen.
 ///
-/// Failure modes (see `WalletCreationError`):
+/// Connection:
+/// `DemoState` mirrors the kit connection after the SDK call, whether it
+/// returns or throws. Build-only creation (`autoSubmit == false`) registers the
+/// passkey and signs the deployment without connecting the new wallet; an
+/// existing connection stays. The kit connects only after the network confirms
+/// the deployment and the wallet runs an accepted build.
+///
+/// Failure modes:
 /// - Invalid username: caught before any SDK call; never logged as an error.
-/// - User cancelled: distinguished from real errors; shown as neutral state.
+/// - Confirmed deployment with a later failure: returned as a result with
+///   `laterStepError` instead of thrown.
 /// - Credential key format invalid: the public key returned by the SDK failed
-///   the secp256r1 uncompressed-format check.
-/// - Creation failed: SDK or network error; shown as error banner.
+///   the secp256r1 uncompressed-format check (`WalletCreationError`).
+/// - Any other SDK error, including a passkey cancellation, propagates
+///   unchanged; `isUserCancellation(_:)` identifies passkey cancellations.
 @MainActor
 public final class WalletCreationFlow {
 
@@ -218,6 +265,9 @@ public final class WalletCreationFlow {
     /// separate implementation.
     private let mainScreenFlow: MainScreenFlow?
 
+    /// Reads the kit connection that `DemoState` mirrors after the SDK call.
+    private let readConnection: ConnectionReader
+
     // -------------------------------------------------------------------------
     // MARK: - Re-entrancy guard
     // -------------------------------------------------------------------------
@@ -241,21 +291,25 @@ public final class WalletCreationFlow {
     ///   - walletOperations: SDK wallet operations adapter.
     ///   - demoTokenService: Optional DEMO token service for the mint step.
     ///   - mainScreenFlow: Optional shared main screen flow used to refresh
-    ///     balances after creation succeeds. When non-nil, `refreshBalances()` is
-    ///     called on this instance immediately after the wallet is connected, so
-    ///     both the XLM and DEMO token balances are populated in `DemoState`.
+    ///     balances after a deployed creation. When non-nil, its balance refresh
+    ///     runs immediately after the wallet is connected, so both the XLM and
+    ///     DEMO token balances are populated in `DemoState`.
+    ///   - readConnection: Reads the kit connection; `nil` reads the kit held
+    ///     by `demoState`.
     public init(
         demoState: DemoState,
         activityLog: ActivityLogState,
         walletOperations: any WalletOperationsType,
         demoTokenService: (any DemoTokenServiceType)? = nil,
-        mainScreenFlow: MainScreenFlow? = nil
+        mainScreenFlow: MainScreenFlow? = nil,
+        readConnection: ConnectionReader? = nil
     ) {
         self.demoState = demoState
         self.activityLog = activityLog
         self.walletOperations = walletOperations
         self.demoTokenService = demoTokenService
         self.mainScreenFlow = mainScreenFlow
+        self.readConnection = readConnection ?? { demoState.readKitConnection() }
     }
 
     // -------------------------------------------------------------------------
@@ -266,30 +320,22 @@ public final class WalletCreationFlow {
     ///
     /// Happy path:
     /// 1. Validates `username` (non-empty, non-whitespace-only).
-    /// 2. Derives `autoFund = autoSubmit` — funding is only meaningful when the
-    ///    contract is deployed immediately; keeping them in sync avoids a state
-    ///    where the user expects Friendbot funding without a deployed contract.
-    /// 3. Calls `walletOperations.createWallet(...)` which triggers the passkey
-    ///    ceremony and, when `autoSubmit == true`, deploys the contract.
-    /// 4. Runs the demo-layer credential public key format check on the returned
+    /// 2. Under the connection flow lock, calls `walletOperations.createWallet(...)`,
+    ///    which triggers the passkey ceremony and, when `autoSubmit == true`,
+    ///    deploys and funds the contract. `autoFund` follows `autoSubmit`.
+    ///    `DemoState` then mirrors the kit connection.
+    /// 3. Runs the demo-layer credential public key format check on the returned
     ///    public key (verifies 65-byte uncompressed secp256r1 format with 0x04
     ///    prefix). The Apple platform authenticator and the SDK independently
     ///    enforce origin/type/crossOrigin and COSE key validity before this
     ///    check runs.
-    /// 5. Updates `DemoState` to the connected state.
-    /// 6. Calls `mainScreenFlow.refreshBalances()` to populate both the XLM and
-    ///    DEMO token balances via the canonical balance-refresh path.
-    /// 7. Attempts a DEMO token mint when `autoSubmit == true`. Mint failure is
-    ///    non-fatal — it is logged at error level and the flow continues so the
-    ///    result card can still display the outcome. The wallet is fully usable
-    ///    after this step regardless of whether the mint succeeded.
+    /// 4. When the SDK returned a deploy transaction hash, refreshes both
+    ///    balances and provisions the DEMO token. Refresh and mint failures are
+    ///    logged and non-fatal. Build-only creation skips both steps.
     ///
-    /// Failure modes:
-    /// - `WalletCreationError.creationFailed` — when already in progress or on
-    ///   SDK/network error.
-    /// - `WalletCreationError.invalidUsername` — before any SDK call.
-    /// - `WalletCreationError.userCanceled` — passkey sheet dismissed.
-    /// - `WalletCreationError.webAuthnKeyFormatInvalid` — credential key format check.
+    /// A failure of step 2 or 3 after the kit connected to a new contract is a
+    /// confirmed deployment: the result carries the reconciled IDs and
+    /// `laterStepError`, and the message is logged once.
     ///
     /// - Parameters:
     ///   - username: Display name for the passkey credential. Must be non-empty.
@@ -297,11 +343,14 @@ public final class WalletCreationFlow {
     ///     Funding is also applied when `autoSubmit` is `true`.
     ///   - onProgress: Optional closure invoked on the main actor with a short
     ///     status string at long-running transitions. Called at most twice: once
-    ///     at the start of the SDK call, and once immediately before the demo
-    ///     token mint step (only when `autoSubmit` is `true`). The default is a
-    ///     no-op, so existing callers are unaffected.
+    ///     at the start, and once immediately before the demo token mint step
+    ///     (only after a deployment).
     /// - Returns: `WalletCreationResult` describing the created wallet.
-    /// - Throws: `WalletCreationError`
+    /// - Throws: `WalletCreationError.invalidUsername` before any SDK call,
+    ///   `WalletCreationError.creationFailed` when a creation is already in
+    ///   progress, `WalletCreationError.webAuthnKeyFormatInvalid` from the key
+    ///   check, `CancellationError` when the task is cancelled, and any other
+    ///   SDK error unchanged.
     public func createWallet(
         username: String,
         autoSubmit: Bool,
@@ -317,25 +366,25 @@ public final class WalletCreationFlow {
 
         onProgress("Creating wallet...")
         let trimmed = try validateUsername(username)
-        // Funding is only meaningful when the contract is deployed immediately.
-        let autoFund = autoSubmit
-        let sdkResult = try await invokeSDK(userName: trimmed, autoSubmit: autoSubmit, autoFund: autoFund)
-        try verifyCredentialPublicKey(sdkResult)
-        commitConnectionState(sdkResult: sdkResult, autoSubmit: autoSubmit)
-        await refreshBalancesIfPossible(contractId: sdkResult.contractId)
-        if autoSubmit {
-            onProgress("Deploying demo token...")
-            await attemptMint(sdkResult: sdkResult)
+        return try await demoState.connectionFlowLock.withLock {
+            let previousContract = readConnection().contractId
+            let sdkResult: OZCreateWalletResult
+            do {
+                sdkResult = try await demoState.reconcilingConnection(read: readConnection) {
+                    try await invokeSDK(userName: trimmed, autoSubmit: autoSubmit)
+                }
+                try performCredentialPublicKeyCheck(publicKey: sdkResult.publicKey)
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                if let confirmed = confirmedCreationResult(after: error, previousContract: previousContract) {
+                    return confirmed
+                }
+                logCreationFailure(error)
+                throw error
+            }
+            return try await completeCreation(sdkResult, onProgress: onProgress)
         }
-
-        return WalletCreationResult(
-            contractAddress: sdkResult.contractId,
-            credentialId: sdkResult.credentialId,
-            isDeployed: autoSubmit,
-            xlmBalance: demoState.xlmBalance,
-            demoTokenBalance: demoState.demoTokenBalance,
-            transactionHash: sdkResult.transactionHash
-        )
     }
 
     // -------------------------------------------------------------------------
@@ -353,123 +402,107 @@ public final class WalletCreationFlow {
         return trimmed
     }
 
-    /// Calls the SDK wallet-operations `createWallet` and maps any error.
-    ///
-    /// Distinguishes user-cancellation (logged at info) from other failures
-    /// (logged at error) so the UI can show an appropriate state.
-    private func invokeSDK(
-        userName: String,
-        autoSubmit: Bool,
-        autoFund: Bool
-    ) async throws -> OZCreateWalletResult {
+    /// Calls the SDK wallet-operations `createWallet`; errors propagate unchanged.
+    private func invokeSDK(userName: String, autoSubmit: Bool) async throws -> OZCreateWalletResult {
         let safeName = Self.safeUserNameForLog(userName)
         activityLog.info("Creating wallet for \"\(safeName)\"…")
-        do {
-            return try await walletOperations.createWallet(
-                userName: userName,
-                autoSubmit: autoSubmit,
-                autoFund: autoFund,
-                nativeTokenContract: autoFund ? DemoConfig.nativeTokenContract : nil
-            )
-        } catch {
-            let mapped = mapCreationError(error)
-            logCreationError(mapped, originalError: error)
-            throw mapped
-        }
-    }
-
-    /// Logs the mapped creation error at the appropriate severity level.
-    ///
-    /// User-cancellations are logged at `info` (neutral); all other errors at `error`.
-    private func logCreationError(_ mapped: WalletCreationError, originalError: Error) {
-        switch mapped {
-        case .userCanceled:
-            activityLog.info("Wallet creation cancelled by user.")
-        default:
-            activityLog.error(
-                "Wallet creation failed: \(ActivityLogState.redact(actionableMessage(for: originalError)))"
-            )
-        }
-    }
-
-    /// Verifies that the credential public key is a valid 65-byte uncompressed
-    /// secp256r1 key with the required 0x04 prefix.
-    ///
-    /// This is a structural format check, not a freshness or ceremony check.
-    /// The Apple platform authenticator enforces origin binding, type, and
-    /// crossOrigin at the ceremony layer before returning attestation; the SDK
-    /// independently validates COSE key extraction. This check provides an
-    /// additional guard that the returned key bytes match the expected secp256r1
-    /// uncompressed format before the key is registered on-chain.
-    ///
-    /// Note: `clientDataJSON` fields (origin, type, crossOrigin) cannot be
-    /// re-verified here because `OZCreateWalletResult` does not surface
-    /// `clientDataJSON` or `attestationObject`. The structural ceiling for
-    /// registration-time demo-layer rechecks is this key-format guard.
-    ///
-    /// - Throws: `WalletCreationError.webAuthnKeyFormatInvalid` if the key
-    ///   does not pass the format check.
-    private func verifyCredentialPublicKey(_ sdkResult: OZCreateWalletResult) throws {
-        do {
-            try performCredentialPublicKeyCheck(publicKey: sdkResult.publicKey)
-        } catch let verifyError as WalletCreationError {
-            activityLog.error("Credential key format check failed: \(verifyError.errorDescription ?? "")")
-            throw verifyError
-        }
-    }
-
-    /// Updates `DemoState` to the connected state and logs success.
-    ///
-    /// Also clears stale balances so the UI shows a pending state while the
-    /// post-creation balance refresh runs asynchronously.
-    private func commitConnectionState(sdkResult: OZCreateWalletResult, autoSubmit: Bool) {
-        let isDeployed = autoSubmit
-        demoState.setConnected(
-            contractId: sdkResult.contractId,
-            credentialId: sdkResult.credentialId,
-            isDeployed: isDeployed
+        // Funding is only meaningful when the contract is deployed immediately.
+        let autoFund = autoSubmit
+        return try await walletOperations.createWallet(
+            userName: userName,
+            autoSubmit: autoSubmit,
+            autoFund: autoFund,
+            nativeTokenContract: autoFund ? DemoConfig.nativeTokenContract : nil
         )
+    }
+
+    /// Returns the confirmed-deployment result when the kit connected to a new
+    /// contract before `error`, or `nil`.
+    private func confirmedCreationResult(after error: Error, previousContract: String?) -> WalletCreationResult? {
+        // A preserved older connection does not prove that this creation was confirmed.
+        guard let contractId = demoState.contractId,
+              let credentialId = demoState.credentialId,
+              contractId != previousContract else {
+            return nil
+        }
+        return WalletCreationResult(
+            contractAddress: contractId,
+            credentialId: credentialId,
+            isDeployed: false,
+            xlmBalance: "0.0",
+            demoTokenBalance: nil,
+            transactionHash: nil,
+            laterStepError: deploymentConfirmedMessage(for: error, log: activityLog)
+        )
+    }
+
+    /// Logs an unconfirmed creation failure once, at the severity its kind needs.
+    ///
+    /// Passkey cancellations are logged at `info` (neutral); all other errors at `error`.
+    private func logCreationFailure(_ error: Error) {
+        if let keyError = error as? WalletCreationError, case .webAuthnKeyFormatInvalid = keyError {
+            activityLog.error("Credential key format check failed: \(keyError.errorDescription ?? "")")
+        } else if isUserCancellation(error) {
+            activityLog.info("Wallet creation cancelled by user.")
+        } else {
+            activityLog.error(
+                "Wallet creation failed: \(ActivityLogState.redact(actionableMessage(for: error)))"
+            )
+        }
+    }
+
+    /// Logs the created wallet and, after a deployment, refreshes balances and
+    /// provisions the DEMO token.
+    ///
+    /// - Throws: `CancellationError` only; refresh and mint failures are logged.
+    private func completeCreation(
+        _ sdkResult: OZCreateWalletResult,
+        onProgress: @MainActor (String) -> Void
+    ) async throws -> WalletCreationResult {
+        let isDeployed = sdkResult.transactionHash != nil
+        logCreation(sdkResult: sdkResult, isDeployed: isDeployed)
+        guard isDeployed else {
+            return WalletCreationResult(
+                contractAddress: sdkResult.contractId,
+                credentialId: sdkResult.credentialId,
+                isDeployed: false,
+                xlmBalance: nil,
+                demoTokenBalance: nil,
+                transactionHash: nil
+            )
+        }
+
+        let mainFlow = mainScreenFlow
+        try await mainFlow?.updateBalances()
+        onProgress("Deploying demo token...")
+        try await provisionDemoTokens(
+            service: demoTokenService,
+            demoState: demoState,
+            activityLog: activityLog,
+            onRefreshBalances: { try await mainFlow?.updateBalances() },
+            recipientContractId: sdkResult.contractId
+        )
+        return WalletCreationResult(
+            contractAddress: sdkResult.contractId,
+            credentialId: sdkResult.credentialId,
+            isDeployed: true,
+            xlmBalance: demoState.xlmBalance,
+            demoTokenBalance: demoState.demoTokenBalance,
+            transactionHash: sdkResult.transactionHash
+        )
+    }
+
+    /// Logs the created wallet.
+    private func logCreation(sdkResult: OZCreateWalletResult, isDeployed: Bool) {
         let shortAddr = truncateAddress(sdkResult.contractId)
         let safeCredId = ActivityLogState.redactCredentialId(sdkResult.credentialId)
         if isDeployed {
             activityLog.success("Wallet created and deployed: \(shortAddr) (cred: \(safeCredId))")
         } else {
             activityLog.success(
-                "Passkey registered: \(shortAddr) (cred: \(safeCredId)) — deployment pending."
+                "Passkey registered: \(shortAddr) (cred: \(safeCredId)), deployment pending."
             )
         }
-    }
-
-    /// Refreshes both XLM and DEMO token balances after a successful wallet
-    /// creation by delegating to the shared `mainScreenFlow`.
-    ///
-    /// When `mainScreenFlow` is nil (unit tests with no main screen) the refresh
-    /// is skipped — tests assert on `DemoState` values via direct kit injection.
-    /// In production the flow is always constructed with a non-nil `mainScreenFlow`.
-    ///
-    /// Errors from the balance refresh are non-fatal (they are logged by
-    /// `MainScreenFlow.refreshBalances()` internally). The wallet creation is
-    /// already committed at this point.
-    private func refreshBalancesIfPossible(contractId: String) async {
-        await mainScreenFlow?.refreshBalances()
-    }
-
-    /// Attempts the DEMO token mint after a successful deployment.
-    ///
-    /// Delegates to `provisionDemoTokens(...)` so the orchestration (info entry,
-    /// contract-id write, balance refresh, error redaction) is identical to the
-    /// main-screen Deploy Now path and the retry-pending-deploy path. Mint
-    /// failure is non-fatal: the shared helper logs the curated error message
-    /// and returns `nil`.
-    private func attemptMint(sdkResult: OZCreateWalletResult) async {
-        let mainFlow = mainScreenFlow
-        await provisionDemoTokens(
-            service: demoTokenService,
-            demoState: demoState,
-            activityLog: activityLog,
-            onRefreshBalances: { await mainFlow?.refreshBalances() },
-            recipientContractId: sdkResult.contractId
-        )
     }
 
     // -------------------------------------------------------------------------
@@ -483,6 +516,11 @@ public final class WalletCreationFlow {
     /// attestation data is malformed or the SDK extracted an unexpected key format
     /// from the COSE structure.
     ///
+    /// This is a structural format check, not a freshness or ceremony check:
+    /// `clientDataJSON` fields (origin, type, crossOrigin) cannot be re-verified
+    /// here because `OZCreateWalletResult` does not surface `clientDataJSON` or
+    /// `attestationObject`.
+    ///
     /// - Throws: `WalletCreationError.webAuthnKeyFormatInvalid` if the key does
     ///   not conform to the expected 65-byte / 0x04-prefix shape.
     private func performCredentialPublicKeyCheck(publicKey: Data) throws {
@@ -492,22 +530,6 @@ public final class WalletCreationFlow {
                 "(expected 65 bytes starting with 0x04, got \(publicKey.count) bytes)."
             )
         }
-    }
-
-    // -------------------------------------------------------------------------
-    // MARK: - Private: error mapping
-    // -------------------------------------------------------------------------
-
-    /// Maps a raw SDK error to a `WalletCreationError`.
-    ///
-    /// User cancellations are detected via `isUserCancellation(_:)` so the UI
-    /// can show a neutral state rather than an error banner. All other errors
-    /// are wrapped in `.creationFailed`.
-    private func mapCreationError(_ error: Error) -> WalletCreationError {
-        if isUserCancellation(error) {
-            return .userCanceled
-        }
-        return .creationFailed(underlying: error)
     }
 
     // -------------------------------------------------------------------------
@@ -533,11 +555,14 @@ public final class WalletCreationFlow {
 
 /// A simple `LocalizedError` wrapper for string error messages.
 ///
-/// Used to wrap guard-failure messages before wrapping them in
+/// Used for guard failures, for example inside
 /// `WalletCreationError.creationFailed(underlying:)`.
 struct PlainError: LocalizedError {
     let errorDescription: String?
     init(_ message: String) {
         self.errorDescription = message
     }
+
+    /// Thrown when an operation needs the kit before it is initialized.
+    static let kitNotInitialized = Self("Kit not initialized.")
 }

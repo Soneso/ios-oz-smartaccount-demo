@@ -15,7 +15,7 @@ import SwiftUI
 /// Shared between iOS and macOS. SwiftUI primitives only — no UIKit or AppKit
 /// conditionals in the view body.
 ///
-/// Layout (deployed, no navigation slot):
+/// Layout:
 /// - "Wallet Status" header.
 /// - Contract Address row: truncated value + "Copy" button (posts toast via
 ///   `snackbarMessage` binding).
@@ -25,10 +25,6 @@ import SwiftUI
 /// - Optional injected navigation content (iOS passes a `NavigationGrid`;
 ///   macOS omits it because the sidebar handles navigation).
 /// - Outlined "Disconnect" button.
-///
-/// When the wallet is connected but not yet deployed, the balance row and any
-/// injected navigation are replaced by `UndeployedWalletWarningCard`, and the
-/// "Disconnect" button is still shown.
 ///
 /// Snackbar:
 /// The parent (MainScreen) owns the `.snackbar()` overlay. This card writes
@@ -55,13 +51,10 @@ public struct WalletStatusCard<NavContent: View>: View {
 
     /// Called when the user taps "Disconnect".
     ///
-    /// Non-throwing because `MainScreenFlow.disconnect()` swallows SDK teardown
-    /// errors internally, logging them to the activity log. The button therefore
-    /// needs no error handler.
+    /// Non-throwing because `MainScreenFlow.disconnect()` logs SDK teardown
+    /// errors to the activity log and the screen ends a cancelled disconnect
+    /// silently. The button therefore needs no error handler.
     let onDisconnect: @Sendable () async -> Void
-
-    /// Called when the user taps "Deploy Now" in the undeployed warning card.
-    let onDeploy: @Sendable () async throws -> Void
 
     /// Binding for the bottom snackbar. The parent owns the overlay.
     @Binding var snackbarMessage: SnackbarMessage?
@@ -87,19 +80,16 @@ public struct WalletStatusCard<NavContent: View>: View {
     /// - Parameters:
     ///   - onRefresh: Called when the user taps "Refresh".
     ///   - onDisconnect: Called when the user taps "Disconnect".
-    ///   - onDeploy: Called when the user taps "Deploy Now".
     ///   - snackbarMessage: Binding to the parent's snackbar state.
     ///   - navContent: Optional navigation grid content. Pass `EmptyView()` on macOS.
     public init(
         onRefresh: @escaping @Sendable () async -> Void,
         onDisconnect: @escaping @Sendable () async -> Void,
-        onDeploy: @escaping @Sendable () async throws -> Void,
         snackbarMessage: Binding<SnackbarMessage?>,
         @ViewBuilder _ content: () -> NavContent
     ) {
         self.onRefresh = onRefresh
         self.onDisconnect = onDisconnect
-        self.onDeploy = onDeploy
         self._snackbarMessage = snackbarMessage
         self.navContent = content()
     }
@@ -119,23 +109,15 @@ public struct WalletStatusCard<NavContent: View>: View {
 
             addressSection
 
-            if demoState.isDeployed {
-                Divider()
-                    .padding(.vertical, Self.balanceDividerVerticalPadding)
+            Divider()
+                .padding(.vertical, Self.balanceDividerVerticalPadding)
 
-                balanceSection
+            balanceSection
 
-                navContent
+            navContent
 
-                outlinedDisconnectButton
-                    .padding(.top, Self.disconnectTopSpacingDeployed)
-            } else {
-                UndeployedWalletWarningCard(onDeploy: onDeploy)
-                .padding(.top, Self.warningCardTopSpacing)
-
-                outlinedDisconnectButton
-                    .padding(.top, Self.disconnectTopSpacingUndeployed)
-            }
+            outlinedDisconnectButton
+                .padding(.top, Self.disconnectTopSpacing)
         }
         .padding(Tokens.cardPadding)
         .background(Color.primaryContainer)
@@ -282,20 +264,11 @@ public struct WalletStatusCard<NavContent: View>: View {
     private static var headerDividerVerticalPadding: CGFloat { WalletStatusCardConstants.headerDividerVerticalPadding }
 
     /// Vertical padding applied to the divider that separates the address
-    /// section from the balance section in the deployed branch.
+    /// section from the balance section.
     private static var balanceDividerVerticalPadding: CGFloat { WalletStatusCardConstants.balanceDividerVerticalPadding }
 
-    /// Top spacing applied to the outlined Disconnect button when the wallet
-    /// is connected and deployed.
-    private static var disconnectTopSpacingDeployed: CGFloat { WalletStatusCardConstants.disconnectTopSpacingDeployed }
-
-    /// Top spacing applied to the outlined Disconnect button when the wallet
-    /// is connected but not yet deployed.
-    private static var disconnectTopSpacingUndeployed: CGFloat { WalletStatusCardConstants.disconnectTopSpacingUndeployed }
-
-    /// Top spacing applied to the embedded `UndeployedWalletWarningCard` so it
-    /// breathes below the address rows.
-    private static var warningCardTopSpacing: CGFloat { WalletStatusCardConstants.warningCardTopSpacing }
+    /// Top spacing applied to the outlined Disconnect button.
+    private static var disconnectTopSpacing: CGFloat { WalletStatusCardConstants.disconnectTopSpacing }
 
     /// Vertical spacing between the contract-address row and the credential-id
     /// row inside the address section.
@@ -328,11 +301,7 @@ private enum WalletStatusCardConstants {
 
     static let balanceDividerVerticalPadding: CGFloat = 6
 
-    static let disconnectTopSpacingDeployed: CGFloat = 10
-
-    static let disconnectTopSpacingUndeployed: CGFloat = 12
-
-    static let warningCardTopSpacing: CGFloat = 4
+    static let disconnectTopSpacing: CGFloat = 10
 
     static let addressRowSpacing: CGFloat = 8
 

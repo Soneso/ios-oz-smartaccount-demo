@@ -144,7 +144,7 @@ extension ContextRuleFlow {
         _ body: () async throws -> OZTransactionResult
     ) async -> EditStepOutcome {
         do {
-            let result = try await body()
+            let result = try await withReadableRuleErrors(body)
             if result.success {
                 return .ok(result.hash)
             }

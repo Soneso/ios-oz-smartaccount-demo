@@ -9,6 +9,7 @@ import Foundation
 #else
 @testable import SmartAccountDemoMacLib
 #endif
+import stellarsdk
 import Testing
 
 // ============================================================================
@@ -54,11 +55,36 @@ struct DemoConfigTests {
 
     @Test("Account WASM hash is the OZ stellar-contracts v0.8.0 build")
     func accountWasmHashIsV080() {
-        #expect(
-            DemoConfig.accountWasmHash ==
-            "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
-        )
+        #expect(DemoConfig.accountWasmHash == Self.currentHash)
     }
+
+    @Test("Accepted builds are v0.8.0, then v0.7.0, with the v0.7 digest for v0.7.0 only")
+    func acceptedBuildsAndDigests() {
+        #expect(DemoConfig.acceptedWasmHashes == [Self.currentHash, Self.legacyHash])
+        #expect(DemoConfig.authDigestSchemes == [Self.legacyHash: .legacyConcat])
+    }
+
+    @Test("Kit configuration accepts the demo builds and keeps both legacy auth overrides")
+    @MainActor
+    func kitConfigurationAcceptsDemoBuilds() throws {
+        let config = try MainScreenFlow.makeKitConfig(
+            webAuthnProvider: nil,
+            storage: OZInMemoryStorageAdapter(),
+            walletAdapter: nil,
+            ed25519Adapter: nil
+        )
+        #expect(config.accountWasmHash == Self.currentHash)
+        #expect(config.acceptedWasmHashes == [Self.currentHash, Self.legacyHash])
+        #expect(config.authDigestSchemes == [Self.legacyHash: .legacyConcat])
+        #expect(config.useUpgradedAuth == false)
+        #expect(config.useUpgradedAuthForWalletSigners == false)
+    }
+
+    /// The OZ stellar-contracts v0.8.0 smart account build.
+    private static let currentHash = "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
+
+    /// The OZ stellar-contracts v0.7.0 smart account build.
+    private static let legacyHash = "86b49fe03f7df0ad1c2a28bd8361b923ab57096e09f397f92f0c00ae3bd06d28"
 
     // -------------------------------------------------------------------------
     // MARK: - Contract Addresses

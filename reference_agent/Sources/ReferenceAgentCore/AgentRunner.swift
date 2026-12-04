@@ -60,8 +60,8 @@ public enum AgentResult: Sendable, Equatable {
     case callFailed(message: String)
 
     /// The escalated policy rejection was approved by the user. The agent learns
-    /// the outcome by polling and does not re-submit — the mobile app re-submits
-    /// the call under the Default rule and reports `resultHash`.
+    /// the outcome by polling and does not re-submit; the mobile app re-submits
+    /// the call with the owner's passkey, lets the SDK select the rule, and reports `resultHash`.
     case escalationApproved(requestId: String, resultHash: String, errorCode: Int)
 
     /// The escalated policy rejection was declined by the user.
@@ -123,6 +123,11 @@ public final class AgentRunner: @unchecked Sendable {
     private var agentPublicKey: Data { Data(agentKeypair.publicKey.bytes) }
 
     /// Runs one agent cycle and returns its terminal `AgentResult`.
+    ///
+    /// A connection the kit refuses, such as an account build outside the
+    /// accepted list (`SmartAccountWalletException.CodeNotAccepted`, 2005),
+    /// propagates and aborts the run. A rule or code refusal during the scoped
+    /// call returns `callFailed`. Neither escalates.
     public func run() async throws -> AgentResult {
         logger.info(
             "Starting agent: account=\(config.smartAccountContractId ?? "nil"), "
@@ -241,8 +246,8 @@ public final class AgentRunner: @unchecked Sendable {
                 let resultHash = current.resultHash ?? ""
                 logger.success(
                     "Escalation approved by user. resultHash=\(resultHash). "
-                        + "The mobile app re-submitted under the Default rule; the agent "
-                        + "does not re-submit."
+                        + "The app signed with the owner's passkey and the SDK selected the rule; "
+                        + "the agent does not re-submit."
                 )
                 return .escalationApproved(requestId: requestId, resultHash: resultHash, errorCode: errorCode)
             case CoordinationRequest.statusRejected:

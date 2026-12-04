@@ -94,16 +94,12 @@ public struct PendingDeployResult: Sendable {
 extension OZConnectWalletResult {
 
     /// Maps the SDK `OZConnectWalletResult` to the demo-layer `ConnectionResult`.
-    ///
-    /// `isDeployed` defaults to `false`; callers that probe on-chain existence
-    /// overwrite this in the flow.
-    public func toConnectionResult(isDeployed: Bool = false) -> ConnectionResult {
+    public func toConnectionResult() -> ConnectionResult {
         switch self {
         case .connected(let credentialId, let contractId, let restoredFromSession):
             return .connected(
                 credentialId: credentialId,
                 contractId: contractId,
-                isDeployed: isDeployed,
                 restoredFromSession: restoredFromSession
             )
         case .ambiguous(let credentialId, let candidates):

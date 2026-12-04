@@ -18,10 +18,11 @@ import Testing
 
 /// Tests for `SACBalanceFetcher` and the `BalanceFetchError` type.
 ///
-/// Network-facing methods (`fetchBalance(contract:account:kit:)`) are
-/// integration-only and not exercised here. This file covers:
-/// - `extractI128AsInt128(from:)` — lossless pure decoding logic, no network.
-/// - `BalanceFetchError` error descriptions — formatting contracts.
+/// The RPC call itself is integration-only. This file covers:
+/// - `extractI128AsInt128(from:)`: lossless pure decoding logic, no network.
+/// - `BalanceFetchError` error descriptions: formatting contracts.
+/// - Failure and cancellation handling of `fetchBalance` through a fake
+///   simulation call.
 ///
 /// Running:
 ///   swift test --filter "SACBalanceFetcher"
@@ -147,6 +148,57 @@ struct SACBalanceFetcherTests {
         let message = try #require(err.errorDescription)
         #expect(message.contains(detail))
     }
+
+    // -------------------------------------------------------------------------
+    // MARK: - Simulation failures and cancellation
+    // -------------------------------------------------------------------------
+
+    @Test(
+        "fetchBalance: an RPC failure throws simulationFailed with the RPC message",
+        arguments: [
+            (SorobanRpcRequestError.requestFailed(message: "connection reset"), "connection reset"),
+            (.errorResponse(error: SorobanRpcError(code: -32602, message: "invalid params")), "invalid params"),
+            (.errorResponse(error: SorobanRpcError(code: -32603)), "RPC error -32603"),
+            (.parsingResponseFailed(message: "unexpected token", responseData: Data()), "unexpected token"),
+        ]
+    )
+    func fetchBalanceRpcFailureThrowsSimulationFailed(
+        rpcError: SorobanRpcRequestError,
+        expectedReason: String
+    ) async throws {
+        let error = await #expect(throws: BalanceFetchError.self) {
+            _ = try await SACBalanceFetcher.fetchBalance(
+                contract: DemoConfig.nativeTokenContract,
+                account: Self.accountContract
+            ) { _ in .failure(error: rpcError) }
+        }
+        guard case .simulationFailed(let reason) = try #require(error) else {
+            Issue.record("Expected simulationFailed, got \(String(describing: error))")
+            return
+        }
+        #expect(reason == expectedReason)
+    }
+
+    @Test("fetchBalance: cancellation during the simulation throws CancellationError")
+    func fetchBalanceCancelledDuringSimulationThrowsCancellation() async {
+        // The SDK reports a cancelled request as a failure case; the fake
+        // cancels its own task and returns that failure.
+        let task = Task {
+            try await SACBalanceFetcher.fetchBalance(
+                contract: DemoConfig.nativeTokenContract,
+                account: Self.accountContract
+            ) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return .failure(error: .requestFailed(message: "cancelled"))
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await task.value
+        }
+    }
+
+    /// A smart account address whose balance the tests read.
+    private static let accountContract = "CAZJ3UVRY3R3S5C5BH32GMYBRSN23N75ZEEXEOLXOUUAHDFIMVP4AXUC"
 
     // -------------------------------------------------------------------------
     // MARK: - Simulation source address

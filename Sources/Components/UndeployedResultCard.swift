@@ -14,20 +14,20 @@ import AppKit
 // MARK: - UndeployedResultCard
 // ============================================================================
 
-/// Result card shown in-place on `WalletCreationScreen` when the passkey was
-/// registered but the smart account contract was not deployed (auto-deploy was
-/// off).
+/// Result card shown in-place on `WalletCreationScreen` for a pending
+/// deployment and for a confirmed deployment whose later step failed.
 ///
-/// Layout:
-/// - "Passkey Registered" title.
-/// - `ResultField` rows: Credential ID, Contract Address (derived).
-/// - Warning banner explaining the undeployed state.
-/// - Progress text "Deploying contract..." while deployment is in flight.
-/// - "Deploy Now" / "Deploying..." `LoadingButton` that calls
-///   `MainScreenFlow.deployPendingAndProvision(credentialId:)`.
-/// - Inline monospace error card when the deploy step fails.
-/// - On successful deploy: calls `onDeployed` so the parent can swap this
-///   card for a `DeployedResultCard`.
+/// Layout (see ``UndeployedResultPresentation`` for the text of each outcome):
+/// - "Passkey Registered" or "Deployment Confirmed" title.
+/// - `ResultField` rows: Credential ID, Contract Address.
+/// - Warning banner: the pending state, or the later-step error verbatim.
+/// - Pending only: progress text "Deploying contract..." while deployment is
+///   in flight, and a "Deploy Now" / "Deploying..." `LoadingButton` that calls
+///   `MainScreenFlow.deployPendingAndProvision(credentialId:onProgress:)`.
+/// - Inline monospace error card when a deployment was not confirmed; Deploy
+///   Now stays available.
+/// - After a deployment: calls `onResultChanged` with the updated result, so
+///   the parent shows a `DeployedResultCard` or this card's confirmed variant.
 /// - "Go to Main Screen" button at the bottom.
 ///
 /// Snackbar:
@@ -51,15 +51,15 @@ public struct UndeployedResultCard: View {
     // MARK: - Configuration
     // -------------------------------------------------------------------------
 
-    /// The result from the passkey-registration step (contract not yet deployed).
+    /// The creation result: pending, or confirmed with a later failure.
     private let result: WalletCreationResult
 
     /// Binding to the screen-level snackbar message; set when a field is copied.
     @Binding private var snackbarMessage: SnackbarMessage?
 
-    /// Called when the deploy step succeeds so the parent can swap this card
-    /// for a `DeployedResultCard`.
-    private let onDeployed: (WalletCreationResult) -> Void
+    /// Called with the updated result after a deployment that the network
+    /// confirmed, whether or not its later steps succeeded.
+    private let onResultChanged: (WalletCreationResult) -> Void
 
     /// Called when "Go to Main Screen" is tapped (without deploying). The
     /// parent handles the platform-appropriate navigation.
@@ -69,11 +69,16 @@ public struct UndeployedResultCard: View {
     // MARK: - Deploy State
     // -------------------------------------------------------------------------
 
-    /// `true` while `deployPendingAndProvision(credentialId:)` is running.
+    /// `true` while `deployPendingAndProvision(credentialId:onProgress:)` is running.
     @State private var isDeploying: Bool = false
 
-    /// Inline error message shown when the deploy step fails.
+    /// Inline error message shown when a deployment was not confirmed.
     @State private var deployError: String?
+
+    /// The text and actions for `result`.
+    private var presentation: UndeployedResultPresentation {
+        UndeployedResultPresentation(result: result)
+    }
 
     // -------------------------------------------------------------------------
     // MARK: - Init
@@ -82,19 +87,19 @@ public struct UndeployedResultCard: View {
     /// Creates an `UndeployedResultCard`.
     ///
     /// - Parameters:
-    ///   - result: The wallet creation result (passkey registered, not deployed).
+    ///   - result: The creation result, pending or confirmed with a later failure.
     ///   - snackbarMessage: Screen-level snackbar binding for copy confirmations.
-    ///   - onDeployed: Called on successful deployment with the updated result.
+    ///   - onResultChanged: Called with the updated result after a confirmed deployment.
     ///   - onGoToMain: Called when the user taps "Go to Main Screen".
     public init(
         result: WalletCreationResult,
         snackbarMessage: Binding<SnackbarMessage?>,
-        onDeployed: @escaping (WalletCreationResult) -> Void,
+        onResultChanged: @escaping (WalletCreationResult) -> Void,
         onGoToMain: @escaping () -> Void
     ) {
         self.result = result
         self._snackbarMessage = snackbarMessage
-        self.onDeployed = onDeployed
+        self.onResultChanged = onResultChanged
         self.onGoToMain = onGoToMain
     }
 
@@ -109,14 +114,16 @@ public struct UndeployedResultCard: View {
                 .padding(.bottom, Self.headerDividerBottomPadding)
             fieldsSection
             warningBanner
-            if isDeploying {
-                deployingProgressText
+            if presentation.offersDeploy {
+                if isDeploying {
+                    deployingProgressText
+                }
+                if let errorText = deployError {
+                    deployErrorCard(errorText)
+                    retryGuidanceText
+                }
+                deployButton
             }
-            if let errorText = deployError {
-                deployErrorCard(errorText)
-                retryGuidanceText
-            }
-            deployButton
             Divider()
                 .padding(.vertical, Self.dividerVerticalPadding)
             goToMainButton
@@ -133,6 +140,11 @@ public struct UndeployedResultCard: View {
                 postAccessibilityAnnouncement("Deploy failed: \(redacted)")
             }
         }
+        .onChange(of: result.laterStepError) { _, laterStepError in
+            if let laterStepError {
+                postAccessibilityAnnouncement(laterStepError)
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -147,12 +159,12 @@ public struct UndeployedResultCard: View {
                 .symbolEffect(.pulse, options: .repeat(2), value: reduceMotion ? nil : result.credentialId)
                 .accessibilityHidden(true)
 
-            Text("Passkey Registered")
+            Text(presentation.heading)
                 .font(Typography.sectionHeader)
         }
         .padding(.bottom, Self.headerBottomPadding)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Passkey Registered")
+        .accessibilityLabel(presentation.heading)
         .accessibilityAddTraits(.isHeader)
     }
 
@@ -164,7 +176,7 @@ public struct UndeployedResultCard: View {
 
             Divider()
 
-            ResultField(label: "Contract Address (derived)", value: result.contractAddress) {
+            ResultField(label: presentation.addressLabel, value: result.contractAddress) {
                 snackbarMessage = SnackbarMessage("Copied")
             }
         }
@@ -178,22 +190,16 @@ public struct UndeployedResultCard: View {
                 .font(Typography.metadata)
                 .accessibilityHidden(true)
 
-            Text(
-                "The wallet contract has not been deployed to the network yet. " +
-                "Deploy it now or later from the Connect Wallet screen."
-            )
-            .font(Typography.metadata)
-            .fixedSize(horizontal: false, vertical: true)
+            Text(presentation.warning)
+                .font(Typography.metadata)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(Tokens.insetPadding)
         .background(Color.warningContainer)
         .clipShape(RoundedRectangle(cornerRadius: Self.bannerCornerRadius))
         .padding(.bottom, Self.bannerBottomPadding)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "Warning: The wallet contract has not been deployed to the network yet. " +
-            "Deploy it now or later from the Connect Wallet screen."
-        )
+        .accessibilityLabel(presentation.warningAccessibilityLabel)
     }
 
     private var deployingProgressText: some View {
@@ -209,13 +215,8 @@ public struct UndeployedResultCard: View {
             await handleDeployNow()
         }
         .padding(.bottom, Self.statusBottomPadding)
-        .disabled(deployError != nil)
         .accessibilityLabel(isDeploying ? "Deploying..." : "Deploy Now")
-        .accessibilityHint(
-            deployError != nil
-                ? "Retry from the Connect Wallet screen."
-                : "Deploys the smart account contract to the Stellar network."
-        )
+        .accessibilityHint("Deploys the smart account contract to the Stellar network.")
     }
 
     private var goToMainButton: some View {
@@ -246,15 +247,18 @@ public struct UndeployedResultCard: View {
         .accessibilityLabel("Deploy error: \(message)")
     }
 
-    /// Guidance text shown below the deploy error card directing the user to the
-    /// recovery path (Connect Wallet screen). Visible only when `deployError` is set.
+    /// Guidance text shown below the deploy error card naming both recovery
+    /// paths. Visible only when `deployError` is set.
     private var retryGuidanceText: some View {
-        Text("Retry from the Connect Wallet screen.")
+        Text(Self.retryGuidance)
             .font(Typography.metadata)
             .foregroundStyle(.secondary)
             .padding(.bottom, Self.statusBottomPadding)
-            .accessibilityLabel("Retry from the Connect Wallet screen.")
+            .accessibilityLabel(Self.retryGuidance)
     }
+
+    /// Recovery guidance after a deployment that was not confirmed.
+    private static let retryGuidance = "Deploy again now or later from the Connect Wallet screen."
 
     // -------------------------------------------------------------------------
     // MARK: - Local layout constants
@@ -309,14 +313,12 @@ public struct UndeployedResultCard: View {
     // MARK: - Deploy Action
     // -------------------------------------------------------------------------
 
-    /// Calls `MainScreenFlow.deployPendingAndProvision(credentialId:)`.
+    /// Calls `MainScreenFlow.deployPendingAndProvision(credentialId:onProgress:)`
+    /// and applies its outcome through ``UndeployedDeployOutcome``.
     ///
-    /// On success: builds an updated `WalletCreationResult` with the current
-    /// balances from `DemoState` and calls `onDeployed(_:)` so the parent
-    /// swaps this card for a `DeployedResultCard`.
-    ///
-    /// On failure: captures the error message into `_deployError` for inline
-    /// display so the user can retry without leaving the screen.
+    /// The loading state lasts until the whole deployment, provisioning
+    /// included, has finished. A cancelled deployment ends silently;
+    /// `DemoState` is already reconciled.
     @MainActor
     private func handleDeployNow() async {
         deployError = nil
@@ -329,18 +331,102 @@ public struct UndeployedResultCard: View {
             demoTokenService: makeDemoTokenService(activityLog: activityLog)
         )
         do {
-            let txHash = try await mainFlow.deployPendingAndProvision(credentialId: result.credentialId)
-            let updated = WalletCreationResult(
+            let deployment = try await mainFlow.deployPendingAndProvision(credentialId: result.credentialId)
+            switch UndeployedDeployOutcome(deployment: deployment, result: result) {
+            case .resultChanged(let updated):
+                onResultChanged(updated)
+            case .notConfirmed(let message):
+                deployError = message
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            let message = ActivityLogState.redact(actionableMessage(for: error))
+            activityLog.error("Deploy failed: \(message)")
+            deployError = message
+        }
+    }
+}
+
+// ============================================================================
+// MARK: - UndeployedResultPresentation
+// ============================================================================
+
+/// The text and actions `UndeployedResultCard` shows for a creation result.
+struct UndeployedResultPresentation {
+
+    /// The card title.
+    let heading: String
+
+    /// The label of the contract address field.
+    let addressLabel: String
+
+    /// The warning banner text.
+    let warning: String
+
+    /// The accessibility label of the warning banner.
+    let warningAccessibilityLabel: String
+
+    /// `true` when the card offers Deploy Now; a confirmed deployment never does.
+    let offersDeploy: Bool
+
+    init(result: WalletCreationResult) {
+        if let laterStepError = result.laterStepError {
+            heading = "Deployment Confirmed"
+            addressLabel = "Contract Address"
+            warning = laterStepError
+            warningAccessibilityLabel = laterStepError
+            offersDeploy = false
+        } else {
+            heading = "Passkey Registered"
+            addressLabel = "Contract Address (derived)"
+            warning = Self.pendingWarning
+            warningAccessibilityLabel = "Warning: \(Self.pendingWarning)"
+            offersDeploy = true
+        }
+    }
+
+    private static let pendingWarning =
+        "The wallet contract has not been deployed to the network yet. " +
+        "Deploy it now or later from the Connect Wallet screen."
+}
+
+// ============================================================================
+// MARK: - UndeployedDeployOutcome
+// ============================================================================
+
+/// How `UndeployedResultCard` applies a deployment result.
+enum UndeployedDeployOutcome: Equatable {
+
+    /// The network confirmed the deployment; the parent shows the updated result.
+    case resultChanged(WalletCreationResult)
+
+    /// The deployment was not confirmed; the card shows the message and keeps
+    /// Deploy Now available.
+    case notConfirmed(message: String)
+
+    init(deployment: DeploymentResult, result: WalletCreationResult) {
+        if deployment.success {
+            self = .resultChanged(WalletCreationResult(
                 contractAddress: result.contractAddress,
                 credentialId: result.credentialId,
                 isDeployed: true,
-                xlmBalance: demoState.xlmBalance,
-                demoTokenBalance: demoState.demoTokenBalance,
-                transactionHash: txHash
-            )
-            onDeployed(updated)
-        } catch {
-            deployError = ActivityLogState.redact(actionableMessage(for: error))
+                xlmBalance: deployment.xlmBalance,
+                demoTokenBalance: deployment.demoTokenBalance,
+                transactionHash: deployment.transactionHash
+            ))
+        } else if deployment.deploymentConfirmed {
+            self = .resultChanged(WalletCreationResult(
+                contractAddress: result.contractAddress,
+                credentialId: result.credentialId,
+                isDeployed: false,
+                xlmBalance: result.xlmBalance,
+                demoTokenBalance: result.demoTokenBalance,
+                transactionHash: result.transactionHash,
+                laterStepError: deployment.error ?? "Deployment confirmed. A later step failed."
+            ))
+        } else {
+            self = .notConfirmed(message: deployment.error ?? "Deployment failed.")
         }
     }
 }

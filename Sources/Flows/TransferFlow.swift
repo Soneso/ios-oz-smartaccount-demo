@@ -335,13 +335,15 @@ public final class TransferFlow {
             : truncateAddress(recipient)
         activityLog.info("Transferring \(amount) \(tokenLabel) to \(recipientDisplay)...")
 
-        let sdkResult = try await transactionOperations.transfer(
-            tokenContract: tokenContract,
-            recipient: recipient,
-            amount: amount,
-            decimals: transferDecimals(forTokenContract: tokenContract),
-            forceMethod: nil
-        )
+        let sdkResult = try await withReadableRuleErrors {
+            try await transactionOperations.transfer(
+                tokenContract: tokenContract,
+                recipient: recipient,
+                amount: amount,
+                decimals: transferDecimals(forTokenContract: tokenContract),
+                forceMethod: nil
+            )
+        }
 
         guard sdkResult.success, let hash = sdkResult.hash else {
             let msg = ActivityLogState.redact(sdkResult.error ?? "Transfer failed with no error detail")
@@ -472,14 +474,11 @@ public final class TransferFlow {
                     recipient: recipient,
                     count: selectedSigners.count
                 )
-                return try await multiSignerManager.multiSignerTransfer(
+                return try await submitMultiSignerTransfer(
                     tokenContract: tokenContract,
                     recipient: recipient,
                     amount: amount,
-                    decimals: transferDecimals(forTokenContract: tokenContract),
-                    selectedSigners: selectedSigners,
-                    forceMethod: nil,
-                    resolveContextRuleIds: nil
+                    selectedSigners: selectedSigners
                 )
             }
         } catch let MultiSignerRegistrationError.invalidDelegatedSigner(expected) {
@@ -490,6 +489,27 @@ public final class TransferFlow {
             throw TransferFlowError.transferFailed(reason: msg)
         }
         return hash
+    }
+
+    /// Submits the multi-signer transfer and lets the SDK select the context
+    /// rule; a selection failure surfaces as ``ContextRuleSelectionError``.
+    private func submitMultiSignerTransfer(
+        tokenContract: String,
+        recipient: String,
+        amount: String,
+        selectedSigners: [OZSelectedSigner]
+    ) async throws -> OZTransactionResult {
+        try await withReadableRuleErrors {
+            try await multiSignerManager.multiSignerTransfer(
+                tokenContract: tokenContract,
+                recipient: recipient,
+                amount: amount,
+                decimals: transferDecimals(forTokenContract: tokenContract),
+                selectedSigners: selectedSigners,
+                forceMethod: nil,
+                resolveContextRuleIds: nil
+            )
+        }
     }
 
     // -------------------------------------------------------------------------

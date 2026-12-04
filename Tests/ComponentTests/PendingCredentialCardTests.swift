@@ -93,30 +93,34 @@ struct PendingCredentialCardFlowTests {
         ops.deployResult = WalletConnectionFixtures.makeDeployPendingResult(
             contractId: WalletConnectionFixtures.contractId
         )
+        ops.connectionAfterDeploy = WalletConnectionFixtures.connection()
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
-        _ = try await deps.flow.retryPendingDeploy(
+        let deployment = try await deps.flow.retryPendingDeploy(
             credentialId: WalletConnectionFixtures.credentialId
         )
 
+        #expect(deployment.success)
         #expect(ops.lastDeployCredentialId == WalletConnectionFixtures.credentialId)
-        #expect(deps.state.isConnected == true)
-        #expect(deps.state.isDeployed == true)
+        #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
+        #expect(deps.state.credentialId == WalletConnectionFixtures.credentialId)
     }
 
     // Retry failure on one card does not affect another
-    @Test("Retry failure — error thrown, DemoState not mutated")
+    @Test("Retry failure: failed result returned, DemoState not mutated")
     @MainActor
-    func retryFailureDoesNotMutateState() async {
+    func retryFailureDoesNotMutateState() async throws {
         let ops = MockConnectionOperations()
         ops.deployError = MockNetworkConnectionError()
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
-        await #expect(throws: (any Error).self) {
-            _ = try await deps.flow.retryPendingDeploy(
-                credentialId: WalletConnectionFixtures.credentialId
-            )
-        }
+        let deployment = try await deps.flow.retryPendingDeploy(
+            credentialId: WalletConnectionFixtures.credentialId
+        )
+
+        #expect(!deployment.success)
+        #expect(!deployment.deploymentConfirmed)
+        #expect(deployment.error == "Network unreachable: connection timed out.")
         #expect(deps.state.isConnected == false)
     }
 
@@ -190,62 +194,100 @@ struct WalletConnectionKitNilTests {
     @Test("Kit nil — autoConnect throws immediately")
     @MainActor
     func kitNilAutoConnectThrows() async {
-        let ops = NilTestConnectionOperations()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        let flow = makeKitlessFlow()
 
         await #expect(throws: (any Error).self) {
-            _ = try await deps.flow.autoConnect()
+            _ = try await flow.autoConnect()
         }
     }
 
     @Test("Kit nil — connectViaIndexer throws immediately")
     @MainActor
     func kitNilIndexerThrows() async {
-        let ops = NilTestConnectionOperations()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        let flow = makeKitlessFlow()
 
         await #expect(throws: (any Error).self) {
-            _ = try await deps.flow.connectViaIndexer()
+            _ = try await flow.connectViaIndexer()
         }
     }
 
     @Test("Kit nil — connectWithAddress throws immediately")
     @MainActor
     func kitNilAddressThrows() async {
-        let ops = NilTestConnectionOperations()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        let flow = makeKitlessFlow()
 
         await #expect(throws: (any Error).self) {
-            _ = try await deps.flow.connectWithAddress(
+            _ = try await flow.connectWithAddress(
                 contractAddress: WalletConnectionFixtures.contractId
             )
         }
     }
 
-    @Test("Kit nil — retryPendingDeploy throws immediately")
+    @Test("Kit nil: retryPendingDeploy throws the kit-not-initialized error before any deployment")
     @MainActor
     func kitNilRetryThrows() async {
-        let ops = NilTestConnectionOperations()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        let log = ActivityLogState()
+        let flow = makeKitlessFlow(log: log)
 
-        await #expect(throws: (any Error).self) {
-            _ = try await deps.flow.retryPendingDeploy(
+        let error = await #expect(throws: PlainError.self) {
+            _ = try await flow.retryPendingDeploy(
                 credentialId: WalletConnectionFixtures.credentialId
             )
         }
+        #expect(error?.errorDescription == "Kit not initialized.")
+        #expect(log.entries.isEmpty)
+    }
+
+    /// A connection flow without a kit: `NilConnectionOperations` and a main
+    /// screen flow on a state that holds no kit.
+    @MainActor
+    private func makeKitlessFlow(log: ActivityLogState = ActivityLogState()) -> WalletConnectionFlow {
+        let state = DemoState()
+        return WalletConnectionFlow(
+            demoState: state,
+            activityLog: log,
+            operations: NilConnectionOperations(),
+            mainScreenFlow: MainScreenFlow(demoState: state, activityLog: log)
+        )
     }
 }
 
 // ============================================================================
-// MARK: - NilTestConnectionOperations
+// MARK: - Retry visibility
 // ============================================================================
 
-/// A `ConnectionOperationsType` that always throws, simulating the state where
-/// no kit is initialized. Used by kit-nil guard tests.
-///
-/// Wraps the shared `NilConnectionOperations` from `WalletConnectionFlow.swift`
-/// so the test suite does not duplicate the implementation.
-private typealias NilTestConnectionOperations = NilConnectionOperations
+@Suite("PendingCredentialCard: Retry visibility")
+@MainActor
+struct PendingCardRetryVisibilityTests {
+
+    @Test("Retry shows for a credential other than the connected one, and while disconnected")
+    func showsRetryForOtherCredential() {
+        #expect(PendingCredentialCard.showsRetry(
+            credentialId: WalletConnectionFixtures.credentialId,
+            isRetrying: false,
+            connectedCredentialId: WalletConnectionFixtures.credentialId2
+        ))
+        #expect(PendingCredentialCard.showsRetry(
+            credentialId: WalletConnectionFixtures.credentialId,
+            isRetrying: false,
+            connectedCredentialId: nil
+        ))
+    }
+
+    @Test("Retry hides for the connected credential unless its own retry runs")
+    func hidesRetryForConnectedCredential() {
+        #expect(!PendingCredentialCard.showsRetry(
+            credentialId: WalletConnectionFixtures.credentialId,
+            isRetrying: false,
+            connectedCredentialId: WalletConnectionFixtures.credentialId
+        ))
+        #expect(PendingCredentialCard.showsRetry(
+            credentialId: WalletConnectionFixtures.credentialId,
+            isRetrying: true,
+            connectedCredentialId: WalletConnectionFixtures.credentialId
+        ))
+    }
+}
 
 // ============================================================================
 // MARK: - Truncation helpers (test-local, same logic as PendingCredentialCard)

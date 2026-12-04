@@ -19,14 +19,16 @@ import stellarsdk
 public enum ConnectionResult: Sendable, Equatable {
 
     /// A single contract was resolved and the session is now active.
+    ///
+    /// The SDK verified that the contract is deployed and runs an accepted build.
     case connected(
         credentialId: String,
         contractId: String,
-        isDeployed: Bool,
         restoredFromSession: Bool
     )
 
-    /// The indexer returned multiple candidates. No session has been set.
+    /// The indexer returned multiple candidates. The kit holds no new session;
+    /// a restored session it refused may have been dropped.
     case ambiguous(credentialId: String, candidates: [String])
 }
 
@@ -42,7 +44,6 @@ public enum ConnectionSection: Sendable, Equatable {
     case auto
     case indexer
     case address
-    case pending
 }
 
 // ============================================================================
@@ -83,12 +84,20 @@ public protocol ConnectionOperationsType: Sendable {
 
     /// Deletes a credential from local storage.
     func deleteCredential(credentialId: String) async throws
+}
 
-    /// Returns the number of context rules for the currently connected contract.
-    ///
-    /// Used as a lightweight on-chain existence probe. Any throw is treated as
-    /// `isDeployed = false`.
-    func getContextRulesCount() async throws -> UInt32
+extension ConnectionOperationsType {
+
+    /// Deploys a pending credential the way every demo entry point does:
+    /// submitted at once and funded with XLM through the native token contract.
+    func deployAndFund(credentialId: String) async throws -> PendingDeployResult {
+        try await deployPendingCredential(
+            credentialId: credentialId,
+            autoSubmit: true,
+            autoFund: true,
+            nativeTokenContract: DemoConfig.nativeTokenContract
+        )
+    }
 }
 
 // ============================================================================
@@ -138,10 +147,6 @@ public struct ConnectionOperationsAdapter: ConnectionOperationsType, Sendable {
     public func deleteCredential(credentialId: String) async throws {
         try await kit.credentialManager.deleteCredential(credentialId: credentialId)
     }
-
-    public func getContextRulesCount() async throws -> UInt32 {
-        try await kit.contextRuleManager.getContextRulesCount()
-    }
 }
 
 // ============================================================================
@@ -160,6 +165,10 @@ public struct ConnectionOperationsAdapter: ConnectionOperationsType, Sendable {
 /// inject a mock. The screen reads results from `DemoState` and never calls the
 /// SDK directly.
 ///
+/// Every connection-changing call holds `DemoState.connectionFlowLock` and
+/// mirrors the kit's connection into `DemoState` when the call returns, throws
+/// or is cancelled, before balances are refreshed or results are handled.
+///
 /// Thread safety:
 /// `WalletConnectionFlow` is `@MainActor` because it mutates `DemoState` and
 /// `ActivityLogState`, both of which have `@Published` properties.
@@ -173,7 +182,8 @@ public final class WalletConnectionFlow {
     private let demoState: DemoState
     private let activityLog: ActivityLogState
     private let operations: any ConnectionOperationsType
-    private let mainScreenFlow: MainScreenFlow?
+    private let mainScreenFlow: MainScreenFlow
+    private let readConnection: ConnectionReader
 
     // -------------------------------------------------------------------------
     // MARK: - Init
@@ -185,19 +195,23 @@ public final class WalletConnectionFlow {
     ///   - demoState: The shared observable demo state.
     ///   - activityLog: The shared activity log.
     ///   - operations: SDK operations adapter (or a mock for tests).
-    ///   - mainScreenFlow: Optional shared main screen flow used to refresh
-    ///     balances after a successful connection. When non-nil, `refreshBalances()`
-    ///     is called immediately after the wallet session is set.
+    ///   - mainScreenFlow: The main screen flow that refreshes balances after a
+    ///     connection and runs the shared pending deployment.
+    ///   - readConnection: Reads the kit's connection after each connection-changing
+    ///     call. `nil` reads the kit held by `demoState`; tests pass a fake kit's
+    ///     connection.
     public init(
         demoState: DemoState,
         activityLog: ActivityLogState,
         operations: any ConnectionOperationsType,
-        mainScreenFlow: MainScreenFlow? = nil
+        mainScreenFlow: MainScreenFlow,
+        readConnection: ConnectionReader? = nil
     ) {
         self.demoState = demoState
         self.activityLog = activityLog
         self.operations = operations
         self.mainScreenFlow = mainScreenFlow
+        self.readConnection = readConnection ?? { demoState.readKitConnection() }
     }
 
     // -------------------------------------------------------------------------
@@ -212,14 +226,9 @@ public final class WalletConnectionFlow {
     /// - Throws: Any error thrown by the SDK. Check `isUserCancellation(_:)` to
     ///   distinguish user-initiated cancellations from hard errors.
     public func autoConnect() async throws -> ConnectionResult? {
-        let result = try await operations.connectWallet(
-            options: WalletConnectOptions(prompt: true)
-        )
-        guard let result else {
+        try await connect(options: WalletConnectOptions(prompt: true)) {
             activityLog.info("No wallet session found.")
-            return nil
         }
-        return try await applyConnectResult(result)
     }
 
     // -------------------------------------------------------------------------
@@ -241,14 +250,9 @@ public final class WalletConnectionFlow {
         activityLog.success("Authenticated with credential: \(safeCredId)")
         activityLog.info("Looking up contract for credential...")
 
-        let result = try await operations.connectWallet(
-            options: WalletConnectOptions(credentialId: credential.credentialId)
-        )
-        guard let result else {
+        return try await connect(options: WalletConnectOptions(credentialId: credential.credentialId)) {
             activityLog.error("No contract found for this credential.")
-            return nil
         }
-        return try await applyConnectResult(result)
     }
 
     // -------------------------------------------------------------------------
@@ -297,17 +301,10 @@ public final class WalletConnectionFlow {
         contractAddress: String
     ) async throws -> ConnectionResult? {
         activityLog.info("Connecting to contract: \(truncateAddress(contractAddress))...")
-        let result = try await operations.connectWallet(
-            options: WalletConnectOptions(
-                credentialId: credentialId,
-                contractId: contractAddress
-            )
-        )
-        guard let result else {
+        let options = WalletConnectOptions(credentialId: credentialId, contractId: contractAddress)
+        return try await connect(options: options) {
             activityLog.error("Failed to connect to contract.")
-            return nil
         }
-        return try await applyConnectResult(result)
     }
 
     // -------------------------------------------------------------------------
@@ -316,68 +313,34 @@ public final class WalletConnectionFlow {
 
     /// Retries an on-chain deployment for a stored pending credential.
     ///
-    /// A pending credential exists when a previous wallet creation registered the
-    /// passkey but the Stellar deploy transaction did not complete. The SDK stores
-    /// such credentials locally so the user can retry the deployment here.
+    /// A pending credential exists when a wallet creation registered the passkey
+    /// but the deployment did not complete. Runs the deployment shared with the
+    /// creation result card through `MainScreenFlow`, so both entry points
+    /// reconcile, classify and provision identically.
     ///
-    /// On success: updates `DemoState` to connected+deployed, refreshes
-    /// balances, and provisions DEMO tokens via the shared helper so the user
-    /// lands in the same end state as the auto-deploy creation path and the
-    /// main-screen Deploy Now path. The shared DEMO token service is read from
-    /// the injected `mainScreenFlow` so all three deploy entry points operate
-    /// on the same service configuration. DEMO mint failure is non-fatal — the
-    /// deploy success is preserved.
-    ///
-    /// - Parameter credentialId: The Base64URL credential ID to deploy.
-    /// - Returns: `ConnectionResult.connected` on success.
-    /// - Throws: Deploy-step SDK errors. DEMO mint failures are caught inside
-    ///   the shared helper. The caller is responsible for displaying inline
-    ///   error text on the pending card for deploy-step throws.
-    public func retryPendingDeploy(credentialId: String) async throws -> ConnectionResult {
-        let safeCredId = ActivityLogState.redactCredentialId(credentialId)
-        activityLog.info("Retrying deployment for credential \(safeCredId)...")
-
-        let result: PendingDeployResult
-        do {
-            result = try await operations.deployPendingCredential(
-                credentialId: credentialId,
-                autoSubmit: true,
-                autoFund: true,
-                nativeTokenContract: DemoConfig.nativeTokenContract
-            )
-        } catch {
-            // The SDK pre-sets the connected state before submitting the deploy
-            // transaction. If submission fails, reconcile DemoState back to
-            // disconnected so the UI and the kit agree.
-            demoState.setDisconnected()
-            throw error
+    /// - Parameters:
+    ///   - credentialId: The Base64URL credential ID to deploy.
+    ///   - onProgress: Receives "Deploying contract..." before the deployment and
+    ///     "Deploying demo token..." before the DEMO token is provisioned.
+    /// - Returns: The deployment outcome; a confirmed deployment with a later
+    ///   failure has `deploymentConfirmed` set and `success` unset.
+    /// - Throws: The kit-not-initialized error when no kit exists, and
+    ///   `CancellationError` when the task is cancelled; `DemoState` is
+    ///   reconciled first.
+    public func retryPendingDeploy(
+        credentialId: String,
+        onProgress: (String) -> Void = { _ in }
+    ) async throws -> DeploymentResult {
+        // NilConnectionOperations stands in for a missing kit: no deployment
+        // runs, so there is no outcome to classify.
+        if operations is NilConnectionOperations {
+            throw PlainError.kitNotInitialized
         }
-
-        activityLog.success("Contract deployed successfully: \(truncateAddress(result.contractId))")
-        demoState.setConnected(
-            contractId: result.contractId,
+        return try await mainScreenFlow.runPendingDeployment(
             credentialId: credentialId,
-            isDeployed: true
-        )
-        let mainFlow = mainScreenFlow
-        await mainFlow?.refreshBalances()
-
-        // Provision DEMO tokens via the shared helper, reading the token
-        // service from the injected MainScreenFlow so all deploy entry points
-        // share a single DemoTokenService configuration.
-        await provisionDemoTokens(
-            service: mainFlow?.demoTokenService,
-            demoState: demoState,
-            activityLog: activityLog,
-            onRefreshBalances: { await mainFlow?.refreshBalances() },
-            recipientContractId: result.contractId
-        )
-
-        return .connected(
-            credentialId: credentialId,
-            contractId: result.contractId,
-            isDeployed: true,
-            restoredFromSession: false
+            readConnection: readConnection,
+            deploy: { try await operations.deployAndFund(credentialId: credentialId) },
+            onProgress: onProgress
         )
     }
 
@@ -419,54 +382,33 @@ public final class WalletConnectionFlow {
     // MARK: - Private: result handling
     // -------------------------------------------------------------------------
 
-    /// Applies a `ConnectionResult` — updating `DemoState`, probing on-chain
-    /// existence for the `.connected` case, and triggering a balance refresh.
+    /// Runs one `connectWallet` call under the connection lock.
     ///
-    /// For `.ambiguous`, logs info and returns unchanged without mutating state.
-    private func applyConnectResult(_ result: ConnectionResult) async throws -> ConnectionResult {
-        switch result {
-        case .connected(let credentialId, let contractId, _, let restoredFromSession):
-            if restoredFromSession {
-                activityLog.success("Restored from saved session.")
-            } else {
-                activityLog.success("Connected to contract: \(truncateAddress(contractId))")
+    /// Mirrors the kit's connection before handling the result, so a session the
+    /// SDK dropped (for example a restored wallet whose code it refused) is
+    /// reflected also when the call returns `nil`, `.ambiguous` or throws.
+    private func connect(
+        options: WalletConnectOptions,
+        onNoResult: () -> Void
+    ) async throws -> ConnectionResult? {
+        try await demoState.connectionFlowLock.withLock {
+            let result = try await demoState.reconcilingConnection(read: readConnection) {
+                try await operations.connectWallet(options: options)
             }
-
-            let isDeployed = await probeDeployed()
-            demoState.setConnected(
-                contractId: contractId,
-                credentialId: credentialId,
-                isDeployed: isDeployed
-            )
-            if isDeployed {
-                await mainScreenFlow?.refreshBalances()
-            } else {
-                activityLog.info("Wallet contract not yet deployed on-chain.")
+            switch result {
+            case .connected(_, let contractId, let restoredFromSession):
+                if restoredFromSession {
+                    activityLog.success("Restored from saved session.")
+                } else {
+                    activityLog.success("Connected to contract: \(truncateAddress(contractId))")
+                }
+                try await mainScreenFlow.updateBalances()
+            case .ambiguous:
+                activityLog.info("Multiple wallets found for this passkey. Please pick one.")
+            case nil:
+                onNoResult()
             }
-
-            return .connected(
-                credentialId: credentialId,
-                contractId: contractId,
-                isDeployed: isDeployed,
-                restoredFromSession: restoredFromSession
-            )
-
-        case .ambiguous(let credentialId, let candidates):
-            activityLog.info("Multiple wallets found for this passkey. Please pick one.")
-            return .ambiguous(credentialId: credentialId, candidates: candidates)
-        }
-    }
-
-    /// Probes whether a contract is deployed by calling `getContextRulesCount()`.
-    ///
-    /// Any error (RPC failure, contract not found) is treated as `false` so this
-    /// probe is always non-fatal.
-    private func probeDeployed() async -> Bool {
-        do {
-            _ = try await operations.getContextRulesCount()
-            return true
-        } catch {
-            return false
+            return result
         }
     }
 }
@@ -484,11 +426,11 @@ public final class WalletConnectionFlow {
 struct NilConnectionOperations: ConnectionOperationsType {
 
     func connectWallet(options: WalletConnectOptions) async throws -> ConnectionResult? {
-        throw PlainError("Kit not initialized.")
+        throw PlainError.kitNotInitialized
     }
 
     func authenticatePasskey() async throws -> PasskeyCredential {
-        throw PlainError("Kit not initialized.")
+        throw PlainError.kitNotInitialized
     }
 
     func deployPendingCredential(
@@ -497,16 +439,12 @@ struct NilConnectionOperations: ConnectionOperationsType {
         autoFund: Bool,
         nativeTokenContract: String?
     ) async throws -> PendingDeployResult {
-        throw PlainError("Kit not initialized.")
+        throw PlainError.kitNotInitialized
     }
 
     func getPendingCredentials() async throws -> [PendingCredentialInfo] { [] }
 
     func deleteCredential(credentialId: String) async throws {
-        throw PlainError("Kit not initialized.")
-    }
-
-    func getContextRulesCount() async throws -> UInt32 {
-        throw PlainError("Kit not initialized.")
+        throw PlainError.kitNotInitialized
     }
 }

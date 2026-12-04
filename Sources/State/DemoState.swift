@@ -13,12 +13,41 @@ import stellarsdk
 
 /// Describes the current wallet connection status.
 ///
-/// Transitions: `.disconnected` → `.connected` on successful wallet load;
-/// `.connected` → `.disconnected` on explicit disconnect or session expiry.
+/// Mirrors the kit: `.connected` while the kit holds a smart-account contract,
+/// `.disconnected` otherwise. The credential is absent for a headless connection.
 public enum ConnectionState: Sendable {
     case disconnected
-    case connected(contractId: String, credentialId: String, isDeployed: Bool)
+    case connected(contractId: String, credentialId: String?)
 }
+
+// ============================================================================
+// MARK: - KitConnection
+// ============================================================================
+
+/// The connection the kit reports: its contract and, unless headless, its credential.
+public struct KitConnection: Sendable, Equatable {
+
+    /// The connected smart-account contract, or `nil` when the kit is disconnected.
+    public let contractId: String?
+
+    /// The connected passkey credential, or `nil` when disconnected or headless.
+    public let credentialId: String?
+
+    /// Creates a snapshot of a kit connection.
+    public init(contractId: String?, credentialId: String?) {
+        self.contractId = contractId
+        self.credentialId = credentialId
+    }
+
+    /// A kit without a connection.
+    public static let disconnected = Self(contractId: nil, credentialId: nil)
+}
+
+/// Reads the connection the kit currently reports.
+///
+/// Production readers call ``DemoState/readKitConnection()``; tests inject a
+/// fake kit's connection.
+public typealias ConnectionReader = @MainActor () -> KitConnection
 
 // ============================================================================
 // MARK: - DemoState
@@ -82,10 +111,16 @@ public final class DemoState: ObservableObject {
     // MARK: - Connection
     // -------------------------------------------------------------------------
 
-    /// Current wallet connection state.
+    /// Current wallet connection state, mirrored from the kit.
     ///
     /// Screens observe this value to render connected / disconnected UI.
     @Published public private(set) var connectionState: ConnectionState = .disconnected
+
+    /// The one lock every connection-changing flow holds; see ``ConnectionFlowLock``.
+    ///
+    /// Hosted here because every flow and screen that changes the connection
+    /// shares this state object, whichever factory or screen constructed the flow.
+    public let connectionFlowLock = ConnectionFlowLock()
 
     // -------------------------------------------------------------------------
     // MARK: - Balances
@@ -240,31 +275,53 @@ public final class DemoState: ObservableObject {
         walletConnector = connector
     }
 
-    /// Transitions to the connected state, recording the contract and credential IDs.
+    /// Mirrors a kit connection: a contract means connected, `nil` means disconnected.
     ///
-    /// Resets balance fields so stale values from a previous session are never shown.
-    public func setConnected(contractId: String, credentialId: String, isDeployed: Bool) {
-        connectionState = .connected(
-            contractId: contractId,
-            credentialId: credentialId,
-            isDeployed: isDeployed
-        )
-        xlmBalance = nil
-        demoTokenBalance = nil
+    /// The balances and the pending-request count belong to one wallet, so they
+    /// are cleared whenever the contract changes or the connection ends, and kept
+    /// for the same contract, also when only the credential changes. A
+    /// disconnected state carries no credential. The DEMO token contract ID and
+    /// the confirmed approval hashes outlive connections and stay untouched.
+    public func applyConnection(contractId: String?, credentialId: String?) {
+        if contractId == nil || contractId != self.contractId {
+            xlmBalance = nil
+            demoTokenBalance = nil
+            pendingRequestCount = 0
+        }
+        if let contractId {
+            connectionState = .connected(contractId: contractId, credentialId: credentialId)
+        } else {
+            connectionState = .disconnected
+        }
     }
 
-    /// Updates the deployed flag for the connected wallet.
+    /// Mirrors `connection`; see ``applyConnection(contractId:credentialId:)``.
+    public func applyConnection(_ connection: KitConnection) {
+        applyConnection(contractId: connection.contractId, credentialId: connection.credentialId)
+    }
+
+    /// Reads the kit's current connection; a missing or disconnected kit yields no IDs.
+    public func readKitConnection() -> KitConnection {
+        guard let kit, kit.isConnected else { return .disconnected }
+        return KitConnection(contractId: kit.contractId, credentialId: kit.credentialId)
+    }
+
+    /// Reconciles the displayed connection with the kit's current connection.
+    public func syncConnection() {
+        applyConnection(readKitConnection())
+    }
+
+    /// Runs `sdkCall` and then mirrors the connection `readConnection` reports,
+    /// whether the call returned, threw or was cancelled.
     ///
-    /// A no-op when called in `.disconnected` state — there is no contract to mark deployed.
-    public func setDeployed(_ deployed: Bool) {
-        guard case .connected(let contractId, let credentialId, _) = connectionState else {
-            return
-        }
-        connectionState = .connected(
-            contractId: contractId,
-            credentialId: credentialId,
-            isDeployed: deployed
-        )
+    /// Callers hold ``connectionFlowLock`` so the reconciled state is still
+    /// current when they classify the outcome.
+    func reconcilingConnection<T>(
+        read readConnection: ConnectionReader,
+        _ sdkCall: () async throws -> T
+    ) async throws -> T {
+        defer { applyConnection(readConnection()) }
+        return try await sdkCall()
     }
 
     /// Stores the shared ``ExternalSignerManagerAdapter`` after kit initialisation.
@@ -334,20 +391,6 @@ public final class DemoState: ObservableObject {
         confirmedApprovalHashes.removeValue(forKey: requestId)
     }
 
-    /// Transitions to the disconnected state and clears session-scoped data.
-    ///
-    /// The kit instance and kit event subscription remain in place so the next
-    /// connect flow can run without re-initialising the SDK. Only the connection
-    /// metadata and balance display fields are cleared. `demoTokenContractId` is
-    /// preserved because it is a deterministic value owned by the kit lifetime,
-    /// not the session.
-    public func setDisconnected() {
-        connectionState = .disconnected
-        xlmBalance = nil
-        demoTokenBalance = nil
-        pendingRequestCount = 0
-    }
-
     /// Updates the XLM balance display string.
     ///
     /// Pass nil to clear the displayed balance (e.g. when refreshing).
@@ -376,20 +419,14 @@ public extension DemoState {
 
     /// Returns the connected wallet's contract ID, or nil if disconnected.
     var contractId: String? {
-        if case .connected(let id, _, _) = connectionState { return id }
+        if case .connected(let id, _) = connectionState { return id }
         return nil
     }
 
-    /// Returns the connected wallet's credential ID, or nil if disconnected.
+    /// Returns the connected wallet's credential ID, or nil if disconnected or headless.
     var credentialId: String? {
-        if case .connected(_, let id, _) = connectionState { return id }
+        if case .connected(_, let id) = connectionState { return id }
         return nil
-    }
-
-    /// Returns true if the connected wallet's contract has been deployed on-chain.
-    var isDeployed: Bool {
-        if case .connected(_, _, let deployed) = connectionState { return deployed }
-        return false
     }
 
     /// Returns true if a wallet is currently connected.
