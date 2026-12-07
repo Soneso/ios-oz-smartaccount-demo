@@ -123,11 +123,14 @@ struct WalletConnectionPendingTests {
         #expect(deps.state.contractId == WalletConnectionFixtures.contractId2)
     }
 
-    @Test("A retry that connected the wallet and then failed reports the confirmed deployment once")
+    @Test("A retry whose funding failed keeps the new wallet connected and reports the confirmed deployment once")
     @MainActor
-    func retryConfirmedBeforeLaterFailure() async throws {
+    func retryWithFailedFundingIsConfirmed() async throws {
         let ops = MockConnectionOperations()
-        ops.deployError = ReferenceError("funding failed")
+        ops.deployResult = WalletConnectionFixtures.makeDeployPendingResult(
+            contractId: WalletConnectionFixtures.contractId2,
+            fundingFailure: WalletCreationFixtures.fundingError
+        )
         ops.connectionAfterDeploy = WalletConnectionFixtures.connection(
             contractId: WalletConnectionFixtures.contractId2,
             credentialId: WalletConnectionFixtures.credentialId2
@@ -141,7 +144,7 @@ struct WalletConnectionPendingTests {
             credentialId: WalletConnectionFixtures.credentialId2
         )
 
-        let message = "Deployment confirmed. A later step failed: funding failed"
+        let message = WalletCreationFixtures.fundingFailedMessage
         #expect(deployment == DeploymentResult(
             success: false,
             deploymentConfirmed: true,
@@ -151,10 +154,12 @@ struct WalletConnectionPendingTests {
             error: message
         ))
         #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [message])
+        #expect(!deps.log.entries.contains { $0.message.hasPrefix("Contract deployed successfully") })
         #expect(deps.state.contractId == WalletConnectionFixtures.contractId2)
         #expect(deps.state.credentialId == WalletConnectionFixtures.credentialId2)
         #expect(deps.state.xlmBalance == nil)
         #expect(deps.state.pendingRequestCount == 0)
+        #expect(deps.balances.reads.isEmpty)
         #expect(tokenSvc.callCount == 0)
     }
 
@@ -319,7 +324,9 @@ struct WalletConnectionSerializationTests {
     func disconnectWaitsForRetryClassification() async throws {
         let suspension = TestSuspension()
         let ops = MockConnectionOperations()
-        ops.deployError = ReferenceError("funding failed")
+        ops.deployResult = WalletConnectionFixtures.makeDeployPendingResult(
+            fundingFailure: WalletCreationFixtures.fundingError
+        )
         ops.connectionAfterDeploy = WalletConnectionFixtures.connection()
         ops.deploySuspension = suspension
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
@@ -338,7 +345,7 @@ struct WalletConnectionSerializationTests {
         let deployment = try await retry.value
         try await disconnect.value
 
-        let message = "Deployment confirmed. A later step failed: funding failed"
+        let message = WalletCreationFixtures.fundingFailedMessage
         #expect(!deployment.success)
         #expect(deployment.deploymentConfirmed)
         #expect(deployment.error == message)

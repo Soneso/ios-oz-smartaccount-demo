@@ -124,7 +124,8 @@ extension MainScreenFlow {
     ///
     /// A failure of the deployment or of the initial XLM read counts as a
     /// confirmed deployment when the kit is connected to `credentialId` with a
-    /// contract other than the one connected before the call. Provisioning
+    /// contract other than the one connected before the call. A funding
+    /// failure that the deployment returns is a confirmed deployment. Provisioning
     /// stops at a failure; a DEMO mint failure is logged and leaves the
     /// deployment successful.
     ///
@@ -153,6 +154,11 @@ extension MainScreenFlow {
             let xlmBalance: String
             do {
                 deployment = try await demoState.reconcilingConnection(read: readConnection, deploy)
+                // The SDK returns a funding failure only after the network
+                // confirmed the deployment and the kit connected the wallet.
+                if let fundingFailure = deployment.fundingFailure {
+                    return failedDeployment(fundingFailure, confirmed: true)
+                }
                 activityLog.success("Contract deployed successfully: \(truncateAddress(deployment.contractId))")
                 xlmBalance = try await fetchXlmBalance(for: deployment.contractId)
                 demoState.setXlmBalance(xlmBalance)
@@ -205,6 +211,11 @@ extension MainScreenFlow {
         let confirmed = demoState.credentialId == credentialId
             && demoState.contractId != nil
             && demoState.contractId != previousContract
+        return failedDeployment(error, confirmed: confirmed)
+    }
+
+    /// Builds the result of a failed deployment, confirmed or not, and logs it once.
+    private func failedDeployment(_ error: Error, confirmed: Bool) -> DeploymentResult {
         let message: String
         if confirmed {
             message = deploymentConfirmedMessage(for: error, log: activityLog)

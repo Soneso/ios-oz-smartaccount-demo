@@ -135,6 +135,37 @@ struct DeployPendingResultAsPendingDeployResultTests {
         #expect(dto.contractId == "CDUMMYCONTRACT23456789012345678901234567890ABCDEFGHI")
         #expect(dto.transactionHash == nil)
     }
+
+    @Test("asPendingDeployResult carries the error of a failed funding")
+    func mapsFundingFailure() {
+        let failure = SmartAccountTransactionException.submissionFailed(reason: "fundWallet only works on testnet")
+        let sdk = OZDeployPendingResult(
+            contractId: "CDUMMYCONTRACT23456789012345678901234567890ABCDEFGHI",
+            fundResult: OZFundWalletResult(success: false, error: failure),
+            transactionHash: "txhash-abc123"
+        )
+        #expect(sdk.asPendingDeployResult.fundingFailure as? SmartAccountException === failure)
+    }
+
+    @Test("asPendingDeployResult reports a failed funding without an error as a funding failure")
+    func mapsFundingFailureWithoutError() {
+        let sdk = OZDeployPendingResult(
+            contractId: "CDUMMYCONTRACT23456789012345678901234567890ABCDEFGHI",
+            fundResult: OZFundWalletResult(success: false),
+            transactionHash: "txhash-abc123"
+        )
+        #expect(sdk.asPendingDeployResult.fundingFailure?.localizedDescription == "Wallet funding failed.")
+    }
+
+    @Test("asPendingDeployResult carries no funding failure after a successful funding")
+    func mapsFundingSuccess() {
+        let sdk = OZDeployPendingResult(
+            contractId: "CDUMMYCONTRACT23456789012345678901234567890ABCDEFGHI",
+            fundResult: OZFundWalletResult(success: true, amount: "10000"),
+            transactionHash: "txhash-abc123"
+        )
+        #expect(sdk.asPendingDeployResult.fundingFailure == nil)
+    }
 }
 
 // ============================================================================

@@ -50,9 +50,10 @@ enum WalletConnectionFixtures {
     }
 
     static func makeDeployPendingResult(
-        contractId: String = Self.contractId
+        contractId: String = Self.contractId,
+        fundingFailure: (any Error)? = nil
     ) -> PendingDeployResult {
-        PendingDeployResult(contractId: contractId, transactionHash: "abc123txhash")
+        PendingDeployResult(contractId: contractId, transactionHash: "abc123txhash", fundingFailure: fundingFailure)
     }
 
     static func makePendingCredential(

@@ -174,17 +174,28 @@ enum WalletCreationFixtures {
     /// The kit connection to the wallet the default fixtures create.
     static let createdConnection = KitConnection(contractId: defaultContractId, credentialId: defaultCredentialId)
 
+    /// The funding error the SDK returns in `fundResult` off testnet.
+    static let fundingError = SmartAccountTransactionException.submissionFailed(
+        reason: "fundWallet only works on testnet"
+    )
+
+    /// The confirmed-deployment message for ``fundingError``.
+    static let fundingFailedMessage =
+        "Deployment confirmed. A later step failed: Transaction submission failed: fundWallet only works on testnet"
+
     /// Returns a `OZCreateWalletResult` with a valid secp256r1 public key.
     static func validSdkResult(
         contractId: String = defaultContractId,
         credentialId: String = defaultCredentialId,
-        deployed: Bool = true
+        deployed: Bool = true,
+        fundResult: OZFundWalletResult? = nil
     ) -> OZCreateWalletResult {
         OZCreateWalletResult(
             credentialId: credentialId,
             contractId: contractId,
             publicKey: validPublicKey,
             signedTransactionXdr: "placeholder_xdr",
+            fundResult: fundResult,
             transactionHash: deployed ? "abc123txhash" : nil
         )
     }

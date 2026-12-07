@@ -227,8 +227,8 @@ public struct WalletOperationsAdapter: WalletOperationsType, Sendable {
 ///
 /// Failure modes:
 /// - Invalid username: caught before any SDK call; never logged as an error.
-/// - Confirmed deployment with a later failure: returned as a result with
-///   `laterStepError` instead of thrown.
+/// - Confirmed deployment with a later failure, including a funding failure
+///   the SDK returns: returned as a result with `laterStepError` instead of thrown.
 /// - Credential key format invalid: the public key returned by the SDK failed
 ///   the secp256r1 uncompressed-format check (`WalletCreationError`).
 /// - Any other SDK error, including a passkey cancellation, propagates
@@ -335,7 +335,8 @@ public final class WalletCreationFlow {
     ///
     /// A failure of step 2 or 3 after the kit connected to a new contract is a
     /// confirmed deployment: the result carries the reconciled IDs and
-    /// `laterStepError`, and the message is logged once.
+    /// `laterStepError`, and the message is logged once. A funding failure that
+    /// the SDK returns is a confirmed deployment too and skips step 4.
     ///
     /// - Parameters:
     ///   - username: Display name for the passkey credential. Must be non-empty.
@@ -425,7 +426,26 @@ public final class WalletCreationFlow {
               contractId != previousContract else {
             return nil
         }
-        return WalletCreationResult(
+        return laterStepFailure(error, contractId: contractId, credentialId: credentialId)
+    }
+
+    /// Returns the confirmed outcome when `sdkResult` reports a failed
+    /// funding, or `nil`.
+    private func fundingFailureResult(_ sdkResult: OZCreateWalletResult) -> WalletCreationResult? {
+        // The SDK returns a funding failure only after the network confirmed
+        // the deployment and the kit connected the new wallet.
+        guard let fundingFailure = sdkResult.fundResult?.failure else { return nil }
+        return laterStepFailure(
+            fundingFailure,
+            contractId: sdkResult.contractId,
+            credentialId: sdkResult.credentialId
+        )
+    }
+
+    /// Returns the result of a confirmed deployment whose later step failed
+    /// with `error`, and logs the message once.
+    private func laterStepFailure(_ error: Error, contractId: String, credentialId: String) -> WalletCreationResult {
+        WalletCreationResult(
             contractAddress: contractId,
             credentialId: credentialId,
             isDeployed: false,
@@ -454,11 +474,17 @@ public final class WalletCreationFlow {
     /// Logs the created wallet and, after a deployment, refreshes balances and
     /// provisions the DEMO token.
     ///
+    /// A funding failure in `sdkResult` returns the confirmed outcome with
+    /// `laterStepError` instead, without either step.
+    ///
     /// - Throws: `CancellationError` only; refresh and mint failures are logged.
     private func completeCreation(
         _ sdkResult: OZCreateWalletResult,
         onProgress: @MainActor (String) -> Void
     ) async throws -> WalletCreationResult {
+        if let fundingFailed = fundingFailureResult(sdkResult) {
+            return fundingFailed
+        }
         let isDeployed = sdkResult.transactionHash != nil
         logCreation(sdkResult: sdkResult, isDeployed: isDeployed)
         guard isDeployed else {

@@ -419,9 +419,11 @@ public final class MainScreenFlow {
         walletAdapter: OZExternalWalletAdapter?,
         ed25519Adapter: OZExternalEd25519SignerAdapter?
     ) throws -> OZSmartAccountConfig {
-        // Empty URL strings disable the corresponding optional feature: the
-        // kit treats `nil` as absent, falls back to the RPC-only submission
-        // path (no relayer) and the on-chain scan path (no indexer).
+        // Empty URL strings disable the optional feature (`nil` means absent).
+        // No relayer: creation, Deploy Now and Retry Deploy cannot submit and
+        // fail; a deployed wallet's transactions go through the RPC with the
+        // shared default deployer as source and fee payer. No indexer: the kit
+        // falls back to the on-chain scan path.
         try OZSmartAccountConfig(
             rpcUrl: DemoConfig.rpcURL,
             networkPassphrase: DemoConfig.networkPassphrase,

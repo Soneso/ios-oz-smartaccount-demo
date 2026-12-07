@@ -132,11 +132,11 @@ public enum DemoConfig {
     /// The relayer wraps transactions in a fee-bump envelope so wallets without
     /// XLM can pay operation fees. This endpoint is the Soneso-operated proxy.
     ///
-    /// Empty string disables the relayer: the kit is constructed with
-    /// `relayerUrl: nil` and the SDK submits transactions directly via the
-    /// Soroban RPC endpoint, so the connected wallet pays its own fees. Set to
-    /// `""` to test the RPC-only submission path.
-    public static let defaultRelayerURL = "https://smart-account-relayer-proxy.soneso.workers.dev"
+    /// Empty string disables the relayer (`relayerUrl: nil`): wallet creation,
+    /// Deploy Now and Retry Deploy then cannot submit the deployment and fail,
+    /// and a deployed wallet's transactions go through the Soroban RPC endpoint
+    /// with the shared default deployer account as source and fee payer.
+    public static let defaultRelayerURL = "https://smart-account-relayer-proxy-next.soneso.workers.dev"
 
     // -------------------------------------------------------------------------
     // MARK: Indexer

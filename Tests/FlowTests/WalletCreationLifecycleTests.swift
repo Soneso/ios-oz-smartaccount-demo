@@ -61,11 +61,13 @@ struct WalletCreationFlowConnectionTests {
         ])
     }
 
-    @Test("A creation that connected a new wallet and then failed returns the confirmed outcome")
+    @Test("A creation whose funding failed keeps the new wallet connected and returns the confirmed outcome")
     @MainActor
-    func creationConfirmedBeforeLaterFailure() async throws {
+    func creationWithFailedFundingIsConfirmed() async throws {
         let ops = MockWalletOperations()
-        ops.error = ReferenceError("funding failed")
+        ops.result = WalletCreationFixtures.validSdkResult(
+            fundResult: OZFundWalletResult(success: false, error: WalletCreationFixtures.fundingError)
+        )
         ops.connectionAfterCall = WalletCreationFixtures.createdConnection
         let tokenSvc = MockDemoTokenService()
         tokenSvc.result = WalletCreationFixtures.mintedToken()
@@ -74,7 +76,7 @@ struct WalletCreationFlowConnectionTests {
 
         let result = try await deps.flow.createWallet(username: "New User", autoSubmit: true)
 
-        let message = "Deployment confirmed. A later step failed: funding failed"
+        let message = WalletCreationFixtures.fundingFailedMessage
         #expect(result == WalletCreationResult(
             contractAddress: WalletCreationFixtures.defaultContractId,
             credentialId: WalletCreationFixtures.defaultCredentialId,
@@ -91,6 +93,7 @@ struct WalletCreationFlowConnectionTests {
         #expect(deps.state.demoTokenBalance == nil)
         #expect(deps.state.pendingRequestCount == 0)
         #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [message])
+        #expect(!deps.log.entries.contains { $0.message.hasPrefix("Wallet created and deployed") })
         #expect(deps.balances.reads.isEmpty)
         #expect(tokenSvc.callCount == 0)
     }

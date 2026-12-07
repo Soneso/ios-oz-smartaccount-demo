@@ -80,10 +80,15 @@ public struct PendingDeployResult: Sendable {
     /// Transaction hash, or `nil` when `autoSubmit` was `false`.
     public let transactionHash: String?
 
+    /// The error of a funding that failed after the network confirmed the
+    /// deployment; `nil` when the funding succeeded or did not run.
+    public let fundingFailure: (any Error)?
+
     /// Initializes a `PendingDeployResult`.
-    public init(contractId: String, transactionHash: String?) {
+    public init(contractId: String, transactionHash: String?, fundingFailure: (any Error)? = nil) {
         self.contractId = contractId
         self.transactionHash = transactionHash
+        self.fundingFailure = fundingFailure
     }
 }
 
@@ -120,6 +125,21 @@ extension OZDeployPendingResult {
 
     /// Maps the SDK `OZDeployPendingResult` to `PendingDeployResult`.
     public var asPendingDeployResult: PendingDeployResult {
-        PendingDeployResult(contractId: contractId, transactionHash: transactionHash)
+        PendingDeployResult(
+            contractId: contractId,
+            transactionHash: transactionHash,
+            fundingFailure: fundResult?.failure
+        )
+    }
+}
+
+extension OZFundWalletResult {
+
+    /// The error of a failed funding, or `nil` when the funding succeeded.
+    var failure: (any Error)? {
+        guard !success else { return nil }
+        // The SDK type admits a failed result without an error.
+        if let error { return error }
+        return PlainError("Wallet funding failed.")
     }
 }
