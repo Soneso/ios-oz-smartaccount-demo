@@ -47,7 +47,8 @@ public enum AgentDefaults {
         "CAW2Z46INPO5VIJEILMYSSEOLBVJIIII5GOE3TN5EUURSRM2FJCF7AJ6"
 
     /// Relayer proxy for fee-sponsored (gasless) submission. The empty string
-    /// disables the relayer and submits directly via the RPC endpoint.
+    /// disables the relayer, and every agent submission then fails: the agent's
+    /// kit uses the shared default deployer, which never sources or pays a transaction.
     public static let relayerUrl =
         "https://smart-account-relayer-proxy-next.soneso.workers.dev"
 

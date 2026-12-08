@@ -190,12 +190,12 @@ public final class MainScreenFlow {
             if !DemoConfig.defaultRelayerURL.isEmpty {
                 activityLog.info("Relayer fee sponsoring enabled.")
             } else {
-                activityLog.info("Relayer disabled; submitting transactions via RPC.")
+                activityLog.info("Relayer disabled; wallet deployments and transactions cannot be submitted.")
             }
             if !DemoConfig.defaultIndexerURL.isEmpty {
                 activityLog.info("Indexer lookup enabled.")
             } else {
-                activityLog.info("Indexer disabled; using on-chain credential scan.")
+                activityLog.info("Indexer URL empty; using the SDK's built-in testnet indexer.")
             }
         } catch {
             let message = ActivityLogState.redact(actionableMessage(for: error))
@@ -419,11 +419,7 @@ public final class MainScreenFlow {
         walletAdapter: OZExternalWalletAdapter?,
         ed25519Adapter: OZExternalEd25519SignerAdapter?
     ) throws -> OZSmartAccountConfig {
-        // Empty URL strings disable the optional feature (`nil` means absent).
-        // No relayer: creation, Deploy Now and Retry Deploy cannot submit and
-        // fail; a deployed wallet's transactions go through the RPC with the
-        // shared default deployer as source and fee payer. No indexer: the kit
-        // falls back to the on-chain scan path.
+        // Empty URL strings pass `nil`; DemoConfig documents the effect of each.
         try OZSmartAccountConfig(
             rpcUrl: DemoConfig.rpcURL,
             networkPassphrase: DemoConfig.networkPassphrase,

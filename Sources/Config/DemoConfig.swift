@@ -129,13 +129,13 @@ public enum DemoConfig {
 
     /// Fee-sponsoring relayer URL.
     ///
-    /// The relayer wraps transactions in a fee-bump envelope so wallets without
-    /// XLM can pay operation fees. This endpoint is the Soneso-operated proxy.
+    /// The relayer submits transactions and sponsors their fees. This endpoint
+    /// is the Soneso-operated proxy.
     ///
-    /// Empty string disables the relayer (`relayerUrl: nil`): wallet creation,
-    /// Deploy Now and Retry Deploy then cannot submit the deployment and fail,
-    /// and a deployed wallet's transactions go through the Soroban RPC endpoint
-    /// with the shared default deployer account as source and fee payer.
+    /// Empty string disables the relayer (`relayerUrl: nil`). The demo uses the
+    /// shared default deployer, which never sources or pays a transaction, so
+    /// creation with deployment, Deploy Now, Retry Deploy, and every transaction
+    /// the wallet signs then fail.
     public static let defaultRelayerURL = "https://smart-account-relayer-proxy-next.soneso.workers.dev"
 
     // -------------------------------------------------------------------------
@@ -148,9 +148,8 @@ public enum DemoConfig {
     /// Used by WalletConnectionFlow to resolve a credential to a contract without
     /// requiring the user to paste a C-address manually.
     ///
-    /// Empty string disables the indexer: the kit is constructed with
-    /// `indexerUrl: nil` and credential-to-contract lookup falls back to the
-    /// on-chain scan path.
+    /// Empty string passes `indexerUrl: nil`, and the SDK uses its built-in
+    /// testnet indexer.
     public static let defaultIndexerURL = "https://testnet.mercurydata.app/rest/smart-account-indexer"
 
     // -------------------------------------------------------------------------
