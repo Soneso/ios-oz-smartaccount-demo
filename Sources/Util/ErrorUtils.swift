@@ -61,6 +61,10 @@ private func isUserCancellationByMessage(_ message: String) -> Bool {
 ///
 /// Rules:
 /// - User cancellations return "Operation cancelled." (neutral tone).
+/// - A provenance refusal from an indexer answer that the indexer can correct
+///   by itself (incomplete entry, reducer errors, malformed answer) keeps the
+///   SDK message and adds that a later attempt can pass. Every other reason
+///   keeps only the SDK message, which says what to change.
 /// - Errors conforming to `LocalizedError` return `errorDescription` if non-nil.
 /// - All others return `localizedDescription`.
 /// - The message is never a raw stack trace or full XDR payload.
@@ -69,6 +73,11 @@ private func isUserCancellationByMessage(_ message: String) -> Bool {
 public func actionableMessage(for error: Error) -> String {
     if isUserCancellation(error) {
         return "Operation cancelled."
+    }
+    if let provenance = error as? SmartAccountWalletException.ProvenanceUnverified,
+       let reason = provenance.reason,
+       [.indexerTargetIncomplete, .indexerReducerErrors, .indexerMalformed].contains(reason) {
+        return "\(provenance.message). A later attempt can pass this check, so try again later."
     }
     // SDK-typed smart-account errors carry a curated `message` field
     // identifying the specific failure (contract error code, simulation

@@ -65,8 +65,7 @@ struct BuildSelectedSignersTransportsTests {
             credIdBytes = Data(credentialId.utf8)
         }
         // keyData = 65-byte uncompressed SEC1 public key + raw credential ID bytes.
-        var keyData = Data(count: 65)
-        keyData[0] = 0x04
+        var keyData = publicKey
         keyData.append(credIdBytes)
         return try OZExternalSigner(
             verifierAddress: DemoConfig.webauthnVerifierAddress,
@@ -74,13 +73,12 @@ struct BuildSelectedSignersTransportsTests {
         )
     }
 
-    /// A dummy 65-byte uncompressed secp256r1 public key for seeding stored
-    /// credentials. Curve membership is not validated by the credential manager;
-    /// only the length and the credential ID matter for the lookup under test.
-    private var dummyPublicKey: Data {
-        var key = Data(count: 65)
-        key[0] = 0x04
-        return key
+    /// A valid 65-byte uncompressed secp256r1 public key, the curve's generator
+    /// point; the credential manager accepts only points on the curve.
+    private var publicKey: Data {
+        data(fromHex: "04" +
+            "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296" +
+            "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")!
     }
 
     /// Extracts the transports from a `.passkey` ``OZSelectedSigner``, or `nil`
@@ -105,7 +103,7 @@ struct BuildSelectedSignersTransportsTests {
         let storedTransports = ["internal", "hybrid"]
         _ = try await kit.credentialManager.createPendingCredential(
             credentialId: Self.credentialId,
-            publicKey: dummyPublicKey,
+            publicKey: publicKey,
             contractId: "CDUMMYCONTRACTADDRESS234567ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
             transports: storedTransports
         )
@@ -152,7 +150,7 @@ struct BuildSelectedSignersTransportsTests {
         let kit = try makeKit()
         _ = try await kit.credentialManager.createPendingCredential(
             credentialId: Self.credentialId,
-            publicKey: dummyPublicKey,
+            publicKey: publicKey,
             contractId: "CDUMMYCONTRACTADDRESS234567ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
             transports: nil
         )

@@ -115,15 +115,10 @@ struct DemoConfigTests {
     // MARK: - Demo Token
     // -------------------------------------------------------------------------
 
-    @Test("Demo token admin seed is non-empty and differs from other known seeds")
+    @Test("Demo token admin seed is the one the Flutter demo uses")
     func demoTokenAdminSeed() {
-        let seed = DemoConfig.demoTokenAdminSeed
-        #expect(!seed.isEmpty)
-        // The seed must contain "soneso" to confirm we are using the Soneso-specific value
-        // and not any other demo's seed string.
-        #expect(seed.contains("soneso"))
-        // The seed must include a version suffix so it is unique across any future resets.
-        #expect(seed.contains("v1"))
+        // The Flutter demo derives the same admin account and DEMO token contract from it.
+        #expect(DemoConfig.demoTokenAdminSeed == "soneso smart account demo token admin v1")
     }
 
     @Test("Demo token salt seed is non-empty and differs from admin seed")

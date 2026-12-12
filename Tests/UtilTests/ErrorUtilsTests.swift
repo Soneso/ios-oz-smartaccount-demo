@@ -143,6 +143,57 @@ struct ErrorUtilsTests {
         #expect(msg == "Custom NSError message")
     }
 
+    @Test(
+        "A provenance refusal the indexer can clear by itself says a later attempt can pass",
+        arguments: [
+            SmartAccountWalletProvenanceReason.indexerTargetIncomplete,
+            .indexerReducerErrors,
+            .indexerMalformed
+        ]
+    )
+    func provenanceIndexerReasonSaysTryAgainLater(reason: SmartAccountWalletProvenanceReason) {
+        let error = SmartAccountWalletException.provenanceUnverified(
+            contractId: "CABC",
+            reason: reason,
+            details: "the indexer answer"
+        )
+        #expect(actionableMessage(for: error) ==
+            "Smart account CABC has unverified birth provenance: the indexer answer. " +
+            "A later attempt can pass this check, so try again later.")
+    }
+
+    @Test("An indexer that is behind keeps the SDK message, which already says to retry")
+    func indexerBehindKeepsSdkMessage() {
+        let error = SmartAccountWalletException.indexerBehind(
+            contractId: "CABC",
+            indexedThroughLedger: 100,
+            latestLedger: 105
+        )
+        #expect(actionableMessage(for: error) ==
+            "The indexer has indexed through ledger 100, behind the latest ledger 105, and does not " +
+            "list smart account CABC yet; retry once it has caught up")
+    }
+
+    @Test("Other provenance refusals keep the SDK message: not permanent, permanent, without a reason")
+    func provenanceOtherReasonsKeepSdkMessage() {
+        let notPermanent = SmartAccountWalletException.provenanceUnverified(
+            contractId: "CABC",
+            reason: .notDerivedAddress,
+            details: "list the deployer in acceptedDeployers"
+        )
+        #expect(actionableMessage(for: notPermanent) ==
+            "Smart account CABC has unverified birth provenance: list the deployer in acceptedDeployers")
+        let permanent = SmartAccountWalletException.provenanceUnverified(
+            contractId: "CABC",
+            reason: .indexerTargetMissing,
+            details: "the indexer does not list the wallet"
+        )
+        #expect(actionableMessage(for: permanent) ==
+            "Smart account CABC has unverified birth provenance: the indexer does not list the wallet")
+        let withoutReason = SmartAccountWalletException.ProvenanceUnverified(message: "Provenance unverified")
+        #expect(actionableMessage(for: withoutReason) == "Provenance unverified")
+    }
+
     // -------------------------------------------------------------------------
     // MARK: - isValidContractAddress
     // -------------------------------------------------------------------------

@@ -100,7 +100,8 @@ public enum DemoConfig {
     /// Seed string for deriving the DEMO token admin keypair via SHA-256.
     ///
     /// The admin account deploys the token contract and holds permanent mint authority.
-    /// This value deliberately differs from other demo apps to avoid contract collisions.
+    /// The Flutter demo uses the same seed, so both demos share one admin account and one
+    /// DEMO token contract; the KMP demo uses its own seed.
     public static let demoTokenAdminSeed = "soneso smart account demo token admin v1"
 
     /// Seed string for deriving the deployment salt via SHA-256.
