@@ -269,3 +269,101 @@ enum MintRPCFailure: CaseIterable, Sendable {
         }
     }
 }
+
+// ============================================================================
+// MARK: - Mint retry after insufficient_refundable_fee
+// ============================================================================
+
+@Suite("DemoTokenService: mint retry")
+struct DemoTokenMintRetryTests {
+
+    private func run(_ fake: FakeTokenNetwork) async throws -> Result<DemoTokenResult, Error> {
+        let service = try DemoTokenService(
+            rpcURL: DemoConfig.rpcURL,
+            networkPassphrase: DemoConfig.networkPassphrase,
+            network: fake.network
+        )
+        do {
+            return .success(try await service.ensureTokenAndMint(recipientContractId: FakeTokenNetwork.recipient))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private static var refundableFeeFailure: String {
+        get throws {
+            FakeTokenNetwork.failedConfirmation(
+                resultXdr: try FakeTokenNetwork.failedHostFunctionResult(.insufficientRefundableFee)
+            )
+        }
+    }
+
+    @Test("insufficient_refundable_fee rebuilds the mint once with a fresh account sequence")
+    func refundableFeeFailureIsRetriedOnce() async throws {
+        let fake = try FakeTokenNetwork(
+            adminFunded: true,
+            confirmations: [try Self.refundableFeeFailure, FakeTokenNetwork.successConfirmation]
+        )
+
+        let result = try await run(fake)
+
+        #expect(throws: Never.self) { try result.get() }
+        #expect(fake.calls.filter { $0 == .simulate }.count == 2)
+        #expect(fake.calls.filter { $0 == .send }.count == 2)
+        #expect(fake.calls.filter { $0 == .getAccount }.count == 3)
+        #expect(fake.submittedSequences == [3, 4])
+    }
+
+    @Test("A second insufficient_refundable_fee ends the mint after two submissions")
+    func secondRefundableFeeFailureIsThrown() async throws {
+        let fake = try FakeTokenNetwork(adminFunded: true, confirmations: [try Self.refundableFeeFailure])
+
+        let result = try await run(fake)
+
+        guard case .failure(let error) = result,
+              case .insufficientRefundableFee(let operation, _) = error as? DemoTokenServiceError else {
+            Issue.record("Expected insufficientRefundableFee, got \(result)")
+            return
+        }
+        #expect(operation == "mint")
+        #expect(fake.calls.filter { $0 == .simulate }.count == 2)
+        #expect(fake.calls.filter { $0 == .send }.count == 2)
+    }
+
+    @Test(
+        "A timeout, a malformed result or another failure code ends the mint without a second submission",
+        arguments: [NoRetryConfirmation.timeout, .malformedResult, .trapped]
+    )
+    func otherFailuresAreNotRetried(confirmation: NoRetryConfirmation) async throws {
+        let fake = try FakeTokenNetwork(adminFunded: true, confirmations: [try confirmation.json])
+
+        let result = try await run(fake)
+
+        guard case .failure(let error) = result, case .deployFailed = error as? DemoTokenServiceError else {
+            Issue.record("Expected deployFailed, got \(result)")
+            return
+        }
+        #expect(fake.calls.filter { $0 == .simulate }.count == 1)
+        #expect(fake.calls.filter { $0 == .send }.count == 1)
+    }
+}
+
+/// A mint confirmation that must not lead to a second submission.
+enum NoRetryConfirmation: Sendable {
+    case timeout, malformedResult, trapped
+
+    var json: String {
+        get throws {
+            switch self {
+            case .timeout:
+                return FakeTokenNetwork.pendingConfirmation
+            case .malformedResult:
+                return FakeTokenNetwork.failedConfirmation(resultXdr: "AAAA")
+            case .trapped:
+                return FakeTokenNetwork.failedConfirmation(
+                    resultXdr: try FakeTokenNetwork.failedHostFunctionResult(.trapped)
+                )
+            }
+        }
+    }
+}

@@ -34,6 +34,10 @@ public struct WalletCreationResult: Sendable, Equatable {
     /// DEMO contract was reached (no mint, or mint failed non-fatally).
     public let demoTokenBalance: String?
 
+    /// The readable DEMO mint failure, starting with `DEMO mint failed:`, when
+    /// the wallet deployed but the mint failed; `nil` otherwise.
+    public let demoMintError: String?
+
     /// On-chain transaction hash of the deploy transaction; `nil` while
     /// deployment is pending and after a confirmed deployment whose later step
     /// failed.
@@ -50,6 +54,7 @@ public struct WalletCreationResult: Sendable, Equatable {
         isDeployed: Bool,
         xlmBalance: String?,
         demoTokenBalance: String?,
+        demoMintError: String? = nil,
         transactionHash: String?,
         laterStepError: String? = nil
     ) {
@@ -58,6 +63,7 @@ public struct WalletCreationResult: Sendable, Equatable {
         self.isDeployed = isDeployed
         self.xlmBalance = xlmBalance
         self.demoTokenBalance = demoTokenBalance
+        self.demoMintError = demoMintError
         self.transactionHash = transactionHash
         self.laterStepError = laterStepError
     }
@@ -501,7 +507,7 @@ public final class WalletCreationFlow {
         let mainFlow = mainScreenFlow
         try await mainFlow?.updateBalances()
         onProgress("Deploying demo token...")
-        try await provisionDemoTokens(
+        let provisioning = try await provisionDemoTokens(
             service: demoTokenService,
             demoState: demoState,
             activityLog: activityLog,
@@ -513,7 +519,9 @@ public final class WalletCreationFlow {
             credentialId: sdkResult.credentialId,
             isDeployed: true,
             xlmBalance: demoState.xlmBalance,
-            demoTokenBalance: demoState.demoTokenBalance,
+            // A failed mint shows its error in place of the DEMO balance.
+            demoTokenBalance: provisioning.mintError == nil ? demoState.demoTokenBalance : nil,
+            demoMintError: provisioning.mintError,
             transactionHash: sdkResult.transactionHash
         )
     }

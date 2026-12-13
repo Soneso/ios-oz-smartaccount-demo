@@ -284,12 +284,41 @@ public final class DemoTokenService: Sendable {
     }
 
     /// Mints DEMO tokens to the given recipient contract via SEP-41 `mint(to, amount)`.
+    ///
+    /// Submits a second, newly built and simulated mint once when the first
+    /// confirmed result is `insufficient_refundable_fee`. Every other failure,
+    /// a timeout included, is thrown without a second submission.
     private func mintTokens(
         to recipientContractId: String,
         adminKeyPair: KeyPair,
         tokenContractId: String,
         server: any DemoTokenRPC
     ) async throws {
+        let mintOp = try mintOperation(to: recipientContractId, tokenContractId: tokenContractId)
+        do {
+            try await simulateSignSubmit(
+                operation: mintOp,
+                adminKeyPair: adminKeyPair,
+                server: server,
+                errorContext: "mint"
+            )
+        } catch DemoTokenServiceError.insufficientRefundableFee {
+            // why: every demo user shares the admin account and the token, so the
+            // state the simulation measured can change before the mint applies.
+            try await simulateSignSubmit(
+                operation: mintOp,
+                adminKeyPair: adminKeyPair,
+                server: server,
+                errorContext: "mint"
+            )
+        }
+    }
+
+    /// Builds the SEP-41 `mint(to, amount)` invocation for the recipient contract.
+    private func mintOperation(
+        to recipientContractId: String,
+        tokenContractId: String
+    ) throws -> InvokeHostFunctionOperation {
         let toAddress: SCAddressXDR
         do {
             toAddress = try SCAddressXDR(contractId: recipientContractId)
@@ -302,9 +331,8 @@ public final class DemoTokenService: Sendable {
             .address(toAddress),
             .i128(Int128PartsXDR(hi: 0, lo: UInt64(DemoConfig.demoTokenMintAmount)))
         ]
-        let mintOp: InvokeHostFunctionOperation
         do {
-            mintOp = try InvokeHostFunctionOperation.forInvokingContract(
+            return try InvokeHostFunctionOperation.forInvokingContract(
                 contractId: tokenContractId,
                 functionName: "mint",
                 functionArguments: mintArgs
@@ -314,12 +342,6 @@ public final class DemoTokenService: Sendable {
                 reason: "Failed to build mint operation: \(error.localizedDescription)"
             )
         }
-        try await simulateSignSubmit(
-            operation: mintOp,
-            adminKeyPair: adminKeyPair,
-            server: server,
-            errorContext: "mint"
-        )
     }
 
 }
@@ -459,6 +481,9 @@ private extension DemoTokenService {
             case GetTransactionResponse.STATUS_SUCCESS:
                 return
             case GetTransactionResponse.STATUS_FAILED:
+                if Self.isInsufficientRefundableFee(status.resultXdr) {
+                    throw DemoTokenServiceError.insufficientRefundableFee(operation: errorContext, hash: txHash)
+                }
                 throw DemoTokenServiceError.deployFailed(
                     reason: "\(errorContext) failed on-chain: \(status.resultXdr ?? "no detail")"
                 )
@@ -469,6 +494,19 @@ private extension DemoTokenService {
         throw DemoTokenServiceError.deployFailed(
             reason: "\(errorContext) confirmation timed out after \(maxAttempts * 2) seconds"
         )
+    }
+
+    /// Returns `true` when `resultXdr` decodes to a failed transaction whose one
+    /// host function failed with `insufficient_refundable_fee`.
+    static func isInsufficientRefundableFee(_ resultXdr: String?) -> Bool {
+        guard let resultXdr,
+              let result = try? TransactionResultXDR.fromXdr(base64: resultXdr),
+              case .failed(let operations) = result.result,
+              operations.count == 1,
+              case .tr(.invokeHostFunctionResult(.insufficientRefundableFee)) = operations[0] else {
+            return false
+        }
+        return true
     }
 }
 
@@ -525,18 +563,19 @@ public func makeDemoTokenService(activityLog: ActivityLogState) -> (any DemoToke
 ///   `WalletConnectionFlow.retryPendingDeploy`.
 ///
 /// Behaviour:
-/// - When `service` is `nil` the function returns immediately with `nil`. The
-///   caller chose not to provision (e.g. service unavailable on a non-testnet
-///   build).
+/// - When `service` is `nil` the function returns an empty provisioning at
+///   once. The caller chose not to provision (e.g. service unavailable on a
+///   non-testnet build).
 /// - On entry an info line `"Minting DEMO tokens..."` is appended.
 /// - On success the DEMO token contract id is recorded via
 ///   `DemoState.setDemoTokenContractId(_:)`, `onRefreshBalances()` is awaited
 ///   so the DEMO balance label populates immediately, and the post-refresh
-///   value of `DemoState.demoTokenBalance` is returned.
-/// - On failure an error line `"DEMO mint failed: <detail>"` is appended where
-///   `<detail>` is derived from `actionableMessage(for:)` and passed through
-///   `ActivityLogState.redact(_:)`. The function returns `nil`; the failure is
-///   non-fatal, so the deploy success the caller already reported is preserved.
+///   value of `DemoState.demoTokenBalance` is returned as the balance.
+/// - On failure the line `"DEMO mint failed: <detail>"` is appended to the log
+///   and returned as the mint error, where `<detail>` is derived from
+///   `actionableMessage(for:)` and passed through `ActivityLogState.redact(_:)`.
+///   The failure is non-fatal, so the deploy success the caller already
+///   reported is preserved.
 /// - Task cancellation propagates unchanged, from the mint and from the refresh.
 ///
 /// - Parameters:
@@ -548,8 +587,7 @@ public func makeDemoTokenService(activityLog: ActivityLogState) -> (any DemoToke
 ///     id is written; it throws only `CancellationError`.
 ///   - recipientContractId: C-address of the freshly deployed smart account
 ///     that should receive the minted DEMO tokens.
-/// - Returns: The DEMO balance display string after the post-mint refresh, or
-///   `nil` when `service` is `nil` or the mint fails.
+/// - Returns: The DEMO balance after the post-mint refresh, or the mint failure.
 /// - Throws: `CancellationError` when the task is cancelled.
 @MainActor
 @discardableResult
@@ -559,8 +597,8 @@ public func provisionDemoTokens(
     activityLog: ActivityLogState,
     onRefreshBalances: () async throws -> Void,
     recipientContractId: String
-) async throws -> String? {
-    guard let service else { return nil }
+) async throws -> DemoTokenProvisioning {
+    guard let service else { return DemoTokenProvisioning() }
 
     activityLog.info("Minting DEMO tokens...")
     do {
@@ -574,12 +612,30 @@ public func provisionDemoTokens(
             "DEMO tokens minted to \(shortAddr). Contract: \(shortToken)"
         )
         try await onRefreshBalances()
-        return demoState.demoTokenBalance
+        return DemoTokenProvisioning(balance: demoState.demoTokenBalance)
     } catch let error as CancellationError {
         throw error
     } catch {
-        let redacted = ActivityLogState.redact(actionableMessage(for: error))
-        activityLog.error("DEMO mint failed: \(redacted)")
-        return nil
+        let mintError = "DEMO mint failed: \(ActivityLogState.redact(actionableMessage(for: error)))"
+        activityLog.error(mintError)
+        return DemoTokenProvisioning(mintError: mintError)
+    }
+}
+
+/// Outcome of ``provisionDemoTokens(service:demoState:activityLog:onRefreshBalances:recipientContractId:)``.
+public struct DemoTokenProvisioning: Sendable, Equatable {
+
+    /// DEMO balance after the post-mint refresh; `nil` when no mint ran, the
+    /// mint failed, or the balance is unavailable.
+    public let balance: String?
+
+    /// The readable mint failure, starting with `DEMO mint failed:`; `nil`
+    /// when the mint succeeded or did not run.
+    public let mintError: String?
+
+    /// Creates an outcome.
+    public init(balance: String? = nil, mintError: String? = nil) {
+        self.balance = balance
+        self.mintError = mintError
     }
 }

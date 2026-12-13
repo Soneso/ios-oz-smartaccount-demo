@@ -29,6 +29,10 @@ public enum DemoTokenServiceError: Error, Sendable {
 
     /// The deployed contract address did not match the pre-derived address.
     case addressMismatch(expected: String, actual: String)
+
+    /// The confirmed `operation` transaction `hash` failed because its resource
+    /// fee did not cover the refundable fee the apply charged.
+    case insufficientRefundableFee(operation: String, hash: String)
 }
 
 extension DemoTokenServiceError: LocalizedError {
@@ -47,6 +51,8 @@ extension DemoTokenServiceError: LocalizedError {
         case .addressMismatch(let expected, let actual):
             return "Deployed contract address (\(actual)) does not match pre-derived address " +
                    "(\(expected)). This indicates a derivation bug."
+        case .insufficientRefundableFee(let operation, let hash):
+            return "The \(operation) transaction \(hash) failed on-chain: insufficient refundable fee."
         }
     }
 }

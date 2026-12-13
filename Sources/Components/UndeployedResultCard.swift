@@ -413,6 +413,7 @@ enum UndeployedDeployOutcome: Equatable {
                 isDeployed: true,
                 xlmBalance: deployment.xlmBalance,
                 demoTokenBalance: deployment.demoTokenBalance,
+                demoMintError: deployment.demoMintError,
                 transactionHash: deployment.transactionHash
             ))
         } else if deployment.deploymentConfirmed {

@@ -153,6 +153,11 @@ public struct DeployedResultCard: View {
                 }
             }
         }
+        if let mintError = result.demoMintError {
+            Text(mintError)
+                .font(Typography.metadata)
+                .foregroundStyle(Color.semanticError)
+        }
     }
 
     private var goToMainButton: some View {

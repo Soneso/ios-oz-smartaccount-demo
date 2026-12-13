@@ -44,14 +44,24 @@ final class FakeTokenNetwork: DemoTokenRPC, @unchecked Sendable {
     private let contractEntry: LedgerEntry
     private let simulation: SimulateTransactionResponse
     private let submission: SendTransactionResponse
-    private let confirmation: GetTransactionResponse
+    private var confirmations: [GetTransactionResponse]
     private(set) var calls: [Call] = []
+
+    /// The sequence number of every submitted transaction, in order.
+    private(set) var submittedSequences: [Int64] = []
 
     /// - Parameters:
     ///   - adminFunded: Whether the token admin account exists, so no Friendbot funding runs.
     ///   - cancelAt: The index of the call that cancels the task, or `nil`.
     ///   - failAt: The index of the call that fails, or `nil`.
-    init(adminFunded: Bool, cancelAt: Int? = nil, failAt: Int? = nil) throws {
+    ///   - confirmations: The `getTransaction` answers in order; the last one
+    ///     repeats. Defaults to one `SUCCESS`.
+    init(
+        adminFunded: Bool,
+        cancelAt: Int? = nil,
+        failAt: Int? = nil,
+        confirmations: [String] = [FakeTokenNetwork.successConfirmation]
+    ) throws {
         self.adminFunded = adminFunded
         self.cancelAt = cancelAt
         self.failAt = failAt
@@ -60,9 +70,29 @@ final class FakeTokenNetwork: DemoTokenRPC, @unchecked Sendable {
         submission = try Self.decode(
             #"{"hash":"fake-hash","status":"PENDING","latestLedger":1,"latestLedgerCloseTime":"0"}"#
         )
-        confirmation = try Self.decode(
-            #"{"status":"SUCCESS","latestLedger":1,"latestLedgerCloseTime":"0","oldestLedger":1}"#
+        self.confirmations = try confirmations.map { try Self.decode($0) }
+    }
+
+    static let successConfirmation =
+        #"{"status":"SUCCESS","latestLedger":1,"latestLedgerCloseTime":"0","oldestLedger":1}"#
+
+    static let pendingConfirmation =
+        #"{"status":"NOT_FOUND","latestLedger":1,"latestLedgerCloseTime":"0","oldestLedger":1}"#
+
+    /// A `FAILED` confirmation whose result XDR is `resultXdr`.
+    static func failedConfirmation(resultXdr: String) -> String {
+        #"{"status":"FAILED","resultXdr":""# + resultXdr +
+            #"","latestLedger":1,"latestLedgerCloseTime":"0","oldestLedger":1}"#
+    }
+
+    /// The base64 result of a failed transaction whose one host function
+    /// failed with `result`.
+    static func failedHostFunctionResult(_ result: InvokeHostFunctionResultXDR) throws -> String {
+        let transactionResult = TransactionResultXDR(
+            feeCharged: 100,
+            result: .failed([.tr(.invokeHostFunctionResult(result))])
         )
+        return Data(try XDREncoder.encode(transactionResult)).base64EncodedString()
     }
 
     /// Every call of one `ensureTokenAndMint` run against an existing token contract.
@@ -85,7 +115,9 @@ final class FakeTokenNetwork: DemoTokenRPC, @unchecked Sendable {
         if let failure = record(.getAccount) {
             return .failure(error: failure)
         }
-        guard !isMissingAdmin, let account = try? Account(accountId: accountId, sequenceNumber: 1) else {
+        // Every read returns the next sequence number, as after a submission.
+        let sequence = Int64(calls.filter { $0 == .getAccount }.count)
+        guard !isMissingAdmin, let account = try? Account(accountId: accountId, sequenceNumber: sequence) else {
             return .failure(error: Self.accountNotFound)
         }
         return .success(response: account)
@@ -113,6 +145,7 @@ final class FakeTokenNetwork: DemoTokenRPC, @unchecked Sendable {
         if let failure = record(.send) {
             return .failure(error: failure)
         }
+        submittedSequences.append(transaction.transactionXDR.seqNum)
         return .success(response: submission)
     }
 
@@ -120,6 +153,8 @@ final class FakeTokenNetwork: DemoTokenRPC, @unchecked Sendable {
         if let failure = record(.getTransaction) {
             return .failure(error: failure)
         }
+        let confirmation = confirmations[0]
+        if confirmations.count > 1 { confirmations.removeFirst() }
         return .success(response: confirmation)
     }
 

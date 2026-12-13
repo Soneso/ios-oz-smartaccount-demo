@@ -69,6 +69,10 @@ public struct DeploymentResult: Sendable, Equatable {
     /// skipped or failed.
     public let demoTokenBalance: String?
 
+    /// The readable DEMO mint failure when the deployment succeeded but the
+    /// mint failed; `nil` otherwise.
+    public let demoMintError: String?
+
     /// The deploy transaction hash, present only on success.
     public let transactionHash: String?
 
@@ -81,6 +85,7 @@ public struct DeploymentResult: Sendable, Equatable {
         deploymentConfirmed: Bool,
         xlmBalance: String,
         demoTokenBalance: String?,
+        demoMintError: String? = nil,
         transactionHash: String?,
         error: String?
     ) {
@@ -88,6 +93,7 @@ public struct DeploymentResult: Sendable, Equatable {
         self.deploymentConfirmed = deploymentConfirmed
         self.xlmBalance = xlmBalance
         self.demoTokenBalance = demoTokenBalance
+        self.demoMintError = demoMintError
         self.transactionHash = transactionHash
         self.error = error
     }
@@ -168,12 +174,13 @@ extension MainScreenFlow {
                 return failedDeployment(error, credentialId: credentialId, previousContract: previousContract)
             }
 
-            let demoTokenBalance = try await provisionDeployedWallet(deployment.contractId, onProgress: onProgress)
+            let provisioning = try await provisionDeployedWallet(deployment.contractId, onProgress: onProgress)
             return DeploymentResult(
                 success: true,
                 deploymentConfirmed: true,
                 xlmBalance: xlmBalance,
-                demoTokenBalance: demoTokenBalance,
+                demoTokenBalance: provisioning.balance,
+                demoMintError: provisioning.mintError,
                 transactionHash: deployment.transactionHash,
                 error: nil
             )
@@ -184,13 +191,14 @@ extension MainScreenFlow {
     /// is configured, then reads the DEMO balance; the XLM balance was read
     /// right after the deployment.
     ///
-    /// - Returns: The DEMO balance, or `nil` when provisioning was skipped or failed.
+    /// - Returns: The DEMO balance and the mint failure; both `nil` when
+    ///   provisioning was skipped.
     /// - Throws: `CancellationError` only; a mint failure is logged.
     private func provisionDeployedWallet(
         _ contractId: String,
         onProgress: (String) -> Void
-    ) async throws -> String? {
-        guard let demoTokenService else { return nil }
+    ) async throws -> DemoTokenProvisioning {
+        guard let demoTokenService else { return DemoTokenProvisioning() }
         onProgress("Deploying demo token...")
         return try await provisionDemoTokens(
             service: demoTokenService,
