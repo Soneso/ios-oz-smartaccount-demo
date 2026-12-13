@@ -206,24 +206,31 @@ struct SignerPickerDescriptionTests {
         #expect(canonical == "Confirm Create")
     }
 
-    @Test("isSinglePasskeyTransfer returns false for an empty list")
-    func singlePasskey_emptyList() {
-        let core = ContextRuleBuilderCore { }
-        #expect(!core.isSinglePasskeyTransfer(signersFor: []))
-    }
+    @Test("Only the connected passkey alone skips the picker")
+    func needsPicker_routing() throws {
+        let connected = TransferSignerInfo(signer: BuilderFixtures.passkeySigner(credId: "a"), canSign: true)
+        let other = TransferSignerInfo(signer: BuilderFixtures.passkeySigner(credId: "b"), canSign: false)
+        let ed25519 = TransferSignerInfo(
+            signer: try OZExternalSigner(
+                verifierAddress: ContextRuleFixtures.verifier,
+                keyData: Data(repeating: 1, count: 32)
+            ),
+            canSign: true
+        )
+        let wallet = TransferSignerInfo(
+            signer: try OZDelegatedSigner(address: ContextRuleFixtures.delegatedAddress),
+            canSign: true
+        )
+        let load = { (signers: [TransferSignerInfo]) in
+            SignerLoad(signers: signers, requirement: nil, storedCredentialIds: [])
+        }
 
-    @Test("isSinglePasskeyTransfer returns false when more than one signer is available")
-    func singlePasskey_multipleSigners() {
-        let core = ContextRuleBuilderCore { }
-        let first = TransferSignerInfo(
-            signer: BuilderFixtures.passkeySigner(credId: "a"),
-            canSign: true
-        )
-        let second = TransferSignerInfo(
-            signer: BuilderFixtures.passkeySigner(credId: "b"),
-            canSign: true
-        )
-        #expect(!core.isSinglePasskeyTransfer(signersFor: [first, second]))
+        #expect(!SignerRequirements.needsPicker(load([])))
+        #expect(!SignerRequirements.needsPicker(load([connected])))
+        #expect(SignerRequirements.needsPicker(load([other])))
+        #expect(SignerRequirements.needsPicker(load([ed25519])))
+        #expect(SignerRequirements.needsPicker(load([wallet])))
+        #expect(SignerRequirements.needsPicker(load([connected, other])))
     }
 }
 

@@ -312,7 +312,7 @@ struct TransferFlowSinglePasskeyTests {
 @Suite("TransferFlow: loadAvailableSigners")
 struct TransferFlowLoadSignersTests {
 
-    @Test("Returns empty list when no kit connected")
+    @Test("Loads no signers when no wallet is connected")
     @MainActor
     func emptyWhenDisconnected() async throws {
         let state = DemoState()
@@ -325,29 +325,33 @@ struct TransferFlowLoadSignersTests {
             transactionOperations: txOps,
             multiSignerManager: multiOps
         )
-        let result = await flow.loadAvailableSigners()
-        #expect(result.isEmpty)
+        let result = await flow.loadSigners(tokenContract: TransferFixtures.nativeTokenContract)
+        #expect(result.load?.signers.isEmpty == true)
     }
 
-    @Test("Returns empty list when context rule manager throws")
+    @Test("A failed rule load is a failure that names the cause and submits nothing")
     @MainActor
-    func emptyOnContextRuleManagerError() async throws {
+    func failureOnContextRuleManagerError() async throws {
         let ctxOps = MockContextRuleManager()
         ctxOps.error = MockTransferNetworkError(detail: "RPC error")
-        let ctx = TransferFixtures.makeFlow(ctxOps: ctxOps)
-        let result = await ctx.flow.loadAvailableSigners()
-        #expect(result.isEmpty)
+        let txOps = MockTransactionOperations()
+        let ctx = TransferFixtures.makeFlow(txOps: txOps, ctxOps: ctxOps)
+        let result = await ctx.flow.loadSigners(tokenContract: TransferFixtures.nativeTokenContract)
+        let message = try #require(result.failureMessage)
+        #expect(message.hasPrefix("Could not load the account's signers: "))
+        #expect(message.contains("RPC error"))
+        #expect(ctx.log.entries.contains { $0.level == .error && $0.message == message })
+        #expect(txOps.callCount == 0)
     }
 
-    @Test("Returns signers from context rules when connected")
+    @Test("Loads no signers from an account without rules")
     @MainActor
     func returnSignersFromRules() async throws {
         let ctxOps = MockContextRuleManager()
-        // Empty rules returns empty signer list — valid test case
         ctxOps.result = []
         let ctx = TransferFixtures.makeFlow(ctxOps: ctxOps)
-        let result = await ctx.flow.loadAvailableSigners()
-        #expect(result.isEmpty)
+        let result = await ctx.flow.loadSigners(tokenContract: TransferFixtures.nativeTokenContract)
+        #expect(result.load?.signers.isEmpty == true)
         #expect(ctxOps.callCount == 1)
     }
 
@@ -362,7 +366,8 @@ struct TransferFlowLoadSignersTests {
         // signer's canSign resolves to false.
         let ctx = TransferFixtures.makeFlow(ctxOps: ctxOps, state: state)
 
-        let infos = await ctx.flow.loadAvailableSigners()
+        let loaded = await ctx.flow.loadSigners(tokenContract: TransferFixtures.nativeTokenContract)
+        let infos = try #require(loaded.load).signers
 
         #expect(infos.count == 2)
 
@@ -392,7 +397,8 @@ struct TransferFlowLoadSignersTests {
             secretKey: DemoExternalSignersTestSupport.delegatedSecret
         )
 
-        let infos = await ctx.flow.loadAvailableSigners()
+        let loaded = await ctx.flow.loadSigners(tokenContract: TransferFixtures.nativeTokenContract)
+        let infos = try #require(loaded.load).signers
 
         let delegatedInfo = infos.first { $0.signer is OZDelegatedSigner }
         #expect(delegatedInfo?.canSign == true)

@@ -210,6 +210,7 @@ public final class ApprovalInboxFlow {
     private let activityLog: ActivityLogState
     private let demoState: DemoState
     private let contractCallProvider: @MainActor () -> (any ContractCallOperationsType)?
+    private let loadSigners: @MainActor (_ target: String) async -> SignerLoadResult
     private let tokenDecimals: Int
 
     // -------------------------------------------------------------------------
@@ -246,6 +247,8 @@ public final class ApprovalInboxFlow {
     ///     for the connected kit (or `nil` when no wallet is connected).
     ///     Resolved lazily on each call so a kit that becomes available after
     ///     the flow is created is picked up without rebuilding the flow.
+    ///   - loadSigners: Loads the account's signers and the requirement of the
+    ///     rule that authorizes a call to the given target contract.
     ///   - tokenDecimals: Decimal scale used to format decoded amounts. Defaults
     ///     to the demo token's configured scale: the agent flow scopes the
     ///     delegation to the 7-decimal demo token, and the inbox does not make a
@@ -255,12 +258,14 @@ public final class ApprovalInboxFlow {
         activityLog: ActivityLogState,
         demoState: DemoState,
         contractCallProvider: @escaping @MainActor () -> (any ContractCallOperationsType)?,
+        loadSigners: @escaping @MainActor (_ target: String) async -> SignerLoadResult,
         tokenDecimals: Int = Int(DemoConfig.demoTokenDecimals)
     ) {
         self.coordination = coordination
         self.activityLog = activityLog
         self.demoState = demoState
         self.contractCallProvider = contractCallProvider
+        self.loadSigners = loadSigners
         self.tokenDecimals = tokenDecimals
     }
 
@@ -309,7 +314,7 @@ public final class ApprovalInboxFlow {
     public func decodeCall(_ request: CoordinationRequest) -> DecodedCall {
         let args: [SCValXDR]
         do {
-            args = try decodeArgs(request.args)
+            args = try ScValDecoding.decodeArgs(request.args)
         } catch {
             return DecodedCall(
                 kind: .undecodable,
@@ -341,8 +346,8 @@ public final class ApprovalInboxFlow {
         amountIndex: Int,
         recipientLabel: String
     ) -> DecodedCall? {
-        guard let recipient = decodeAddress(args[recipientIndex]),
-              let amountBaseUnits = decodeInt128(args[amountIndex]) else {
+        guard let recipient = ScValDecoding.decodeAddress(args[recipientIndex]),
+              let amountBaseUnits = ScValDecoding.decodeInt128(args[amountIndex]) else {
             return nil
         }
         return DecodedCall(
@@ -402,11 +407,16 @@ public final class ApprovalInboxFlow {
 
         let targetArgs: [SCValXDR]
         do {
-            targetArgs = try decodeArgs(request.args)
+            targetArgs = try ScValDecoding.decodeArgs(request.args)
         } catch {
             let message = "Cannot decode the stored call arguments. Do not approve."
             activityLog.error(message)
             return ApprovalResult(success: false, error: message)
+        }
+
+        if let signerError = await connectedPasskeyOnlyError(target: request.target) {
+            activityLog.error(signerError)
+            return ApprovalResult(success: false, error: signerError)
         }
 
         // Re-check the request is still pending immediately before submitting so
@@ -478,6 +488,29 @@ public final class ApprovalInboxFlow {
 
         // Step 5: report the confirmed hash back so the agent learns the outcome.
         return try await reportConfirmedApproval(id: request.id, hash: hash)
+    }
+
+    /// Returns why the connected passkey alone cannot authorize a call to
+    /// `target`, or `nil` when it can.
+    ///
+    /// The inbox submits with the connected passkey only. When the rule that
+    /// authorizes the call has no policies, every one of its signers must
+    /// sign, so a rule with further signers would be rejected on-chain.
+    private func connectedPasskeyOnlyError(target: String) async -> String? {
+        switch await loadSigners(target) {
+        case .failed(let message):
+            return "\(message) Tap Approve to try again."
+        case .loaded(let load):
+            guard let requirement = load.requirement else { return nil }
+            let others = requirement.signers.filter { info in
+                guard let connected = demoState.credentialId else { return true }
+                return !SmartAccountBuilders.signerMatchesCredentialId(signer: info.signer, credentialId: connected)
+            }
+            guard !others.isEmpty else { return nil }
+            return "Rule \"\(requirement.ruleName)\" has no policies, so this call also needs a signature from " +
+                "\(others.map(\.messageLabel).joined(separator: ", ")). " +
+                "This demo approves inbox requests with the connected passkey only."
+        }
     }
 
     /// Re-reports a previously confirmed on-chain approval WITHOUT re-submitting.
@@ -581,45 +614,8 @@ public final class ApprovalInboxFlow {
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Private: SCVal decoding
+    // MARK: - Private: argument description
     // -------------------------------------------------------------------------
-
-    /// Decodes the base64-encoded `XdrSCVal` argument list verbatim.
-    private func decodeArgs(_ encoded: [String]) throws -> [SCValXDR] {
-        try encoded.map { try SCValXDR.fromXdr(base64: $0) }
-    }
-
-    /// Decodes an address `XdrSCVal` to its StrKey form, or `nil` when `val` is
-    /// not an address or cannot be decoded.
-    private func decodeAddress(_ val: SCValXDR) -> String? {
-        guard let address = val.address else { return nil }
-        if let accountId = address.accountId { return accountId }
-        if let contractIdHex = address.contractId {
-            return try? contractIdHex.encodeContractIdHex()
-        }
-        return nil
-    }
-
-    /// Decodes a signed-integer `XdrSCVal` (i128/u128/i64/u64/i32/u32) into an
-    /// `Int128`, preserving the full range. Returns `nil` for non-integer types.
-    private func decodeInt128(_ val: SCValXDR) -> Int128? {
-        switch val {
-        case .i128(let parts):
-            return (Int128(parts.hi) << 64) + Int128(parts.lo)
-        case .u128:
-            return val.u128String.flatMap { Int128($0) }
-        case .i64(let value):
-            return Int128(value)
-        case .u64(let value):
-            return Int128(value)
-        case .i32(let value):
-            return Int128(value)
-        case .u32(let value):
-            return Int128(value)
-        default:
-            return nil
-        }
-    }
 
     private func summariseArgs(_ args: [SCValXDR], encoded: [String]) -> [DecodedArgument] {
         args.enumerated().map { index, val in
@@ -632,8 +628,8 @@ public final class ApprovalInboxFlow {
     }
 
     private func describeScVal(_ val: SCValXDR, fallbackBase64: String) -> String {
-        if let decoded = decodeAddress(val) { return decoded }
-        if let amount = decodeInt128(val) { return String(amount) }
+        if let decoded = ScValDecoding.decodeAddress(val) { return decoded }
+        if let amount = ScValDecoding.decodeInt128(val) { return String(amount) }
         if let bool = val.bool { return String(bool) }
         if let symbol = val.symbol { return symbol }
         if let string = val.string { return string }

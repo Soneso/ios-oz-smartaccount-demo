@@ -215,31 +215,24 @@ extension ContextRuleBuilderCore {
     // -------------------------------------------------------------------------
 
     @ViewBuilder
-    internal var editSignerPickerSheet: some View {
+    internal func editSignerPickerSheet(_ request: SignerPickerRequest) -> some View {
         SignerPickerSheet(
-            availableSigners: createAvailableSigners,
+            availableSigners: request.load.signers,
             connectedCredentialId: demoState.credentialId,
             walletConnector: demoState.walletConnector,
             ed25519Available: demoState.isEd25519Available,
+            requirement: request.load.requirement,
+            storedCredentialIds: request.load.storedCredentialIds,
             description: "Choose which signers co-authorize editing this context rule. " +
                          "Enter a secret key or connect a wallet to enable signing for a Stellar account signer.",
             confirmLabel: "Confirm Edit",
-            onCancel: { showEditSignerPicker = false },
+            onCancel: { editPicker.finish(request.id, with: nil) },
             onConfirm: { chosenSigners, delegatedSecrets, ed25519Secrets in
-                showEditSignerPicker = false
-                let collapsed = MultiSignerRegistration.collapseForSinglePasskey(
-                    chosenSigners: chosenSigners,
+                editPicker.finish(request.id, with: PickedSigners(
+                    chosen: chosenSigners,
                     delegatedSecrets: delegatedSecrets,
-                    ed25519Secrets: ed25519Secrets,
-                    connectedCredentialId: demoState.credentialId
-                )
-                Task {
-                    await performEditSubmit(
-                        chosenSigners: collapsed.chosen,
-                        delegatedSecrets: collapsed.delegatedSecrets,
-                        ed25519Secrets: collapsed.ed25519Secrets
-                    )
-                }
+                    ed25519Secrets: ed25519Secrets
+                ))
             }
         )
     }

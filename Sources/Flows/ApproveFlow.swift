@@ -197,6 +197,7 @@ public final class ApproveFlow {
     private let multiSignerOperations: any MultiSignerContractCallType
     private let contextRuleManager: (any ContextRuleManagerType)?
     private let allowanceFetcher: (any AllowanceFetcherType)?
+    private let ledgerSource: (any LatestLedgerSource)?
 
     // -------------------------------------------------------------------------
     // MARK: - Re-entrancy guard
@@ -216,17 +217,20 @@ public final class ApproveFlow {
     ///   - contractCallOperations: Adapter over `OZTransactionOperations.contractCall(...)`.
     ///   - multiSignerOperations: Adapter over `OZMultiSignerManager.multiSignerContractCall(...)`.
     ///   - contextRuleManager: Adapter over `OZContextRuleManager` used by
-    ///     ``loadAvailableSigners()``. `nil` causes that method to return an
-    ///     empty list.
+    ///     ``loadSigners(tokenContract:)``. `nil` causes that method to load no
+    ///     signers.
     ///   - allowanceFetcher: Adapter that simulates the post-approve `allowance(...)`
     ///     read. `nil` causes `fetchAllowance(_:_:)` to return `nil` immediately.
+    ///   - ledgerSource: The latest ledger, against which rule expiry is judged;
+    ///     `nil` counts no rule as expired.
     public init(
         demoState: DemoState,
         activityLog: ActivityLogState,
         contractCallOperations: any ContractCallOperationsType,
         multiSignerOperations: any MultiSignerContractCallType,
         contextRuleManager: (any ContextRuleManagerType)? = nil,
-        allowanceFetcher: (any AllowanceFetcherType)? = nil
+        allowanceFetcher: (any AllowanceFetcherType)? = nil,
+        ledgerSource: (any LatestLedgerSource)? = nil
     ) {
         self.demoState = demoState
         self.activityLog = activityLog
@@ -234,23 +238,25 @@ public final class ApproveFlow {
         self.multiSignerOperations = multiSignerOperations
         self.contextRuleManager = contextRuleManager
         self.allowanceFetcher = allowanceFetcher
+        self.ledgerSource = ledgerSource
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Public: loadAvailableSigners
+    // MARK: - Public: loadSigners
     // -------------------------------------------------------------------------
 
-    /// Loads unique signers across every on-chain context rule and annotates
-    /// each with `canSign` per the connected credential and external signer
-    /// manager. On any failure returns an empty list so the screen falls back
-    /// to single-signer mode.
-    ///
-    /// - Returns: `[TransferSignerInfo]` ordered by first appearance.
-    public func loadAvailableSigners() async -> [TransferSignerInfo] {
-        return await MultiSignerRegistration.loadAvailableSigners(
+    /// Loads the signers of the connected smart account and the signers an
+    /// approval on `tokenContract` must carry, from one read of the context
+    /// rules. The screen calls it on every Approve tap and submits nothing
+    /// until it has loaded; a failure carries the message to display.
+    public func loadSigners(tokenContract: String) async -> SignerLoadResult {
+        // The SDK authorizes the approval as a call to the token contract.
+        await SignerRequirements.load(
             demoState: demoState,
             activityLog: activityLog,
-            contextRuleManager: contextRuleManager
+            contextRuleManager: contextRuleManager,
+            context: .callContract(contractAddress: tokenContract),
+            ledgerSource: ledgerSource
         )
     }
 
@@ -523,6 +529,61 @@ public final class ApproveFlow {
         throw ApproveFlowError.invalidSpenderAddress(
             reason: "Must be a valid Stellar account (G...) or contract (C...) address"
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: - Public: authorizeAndApprove
+    // -------------------------------------------------------------------------
+
+    /// The submit entry point of the approve screen: loads the signers with
+    /// ``loadSigners(tokenContract:)`` and waits for them, lets `pick` choose
+    /// the signers when the approval needs more than the connected passkey,
+    /// resolves the expiration ledger, then approves. Submits nothing while
+    /// the load is pending, after it failed, or after the picker was dismissed.
+    ///
+    /// - Parameters:
+    ///   - expirationLedger: Resolves the absolute expiration ledger right
+    ///     before the submission.
+    ///   - pick: Shows the signer picker for the load and returns the chosen
+    ///     signers, or `nil` when the user dismissed it.
+    public func authorizeAndApprove(
+        tokenContract: String,
+        spenderAddress: String,
+        amount: String,
+        expirationLedger: () async throws -> UInt32,
+        pick: (SignerLoad) async -> PickedSigners?
+    ) async throws -> AuthorizedSubmission<ApproveResult> {
+        let authorization = await SignerRequirements.authorize(
+            load: { await loadSigners(tokenContract: tokenContract) },
+            needsPicker: SignerRequirements.needsPicker,
+            pick: pick
+        )
+        guard case .submitted(let authorized) = authorization else {
+            return authorization.withoutSubmission()
+        }
+        let picked = authorized.picked
+        let spender = truncateAddress(spenderAddress)
+        if picked.chosen.isEmpty || isSinglePasskeyApproval(picked.chosen) {
+            activityLog.info("Approving \(amount) DEMO for \(spender)...")
+            return .submitted(try await approveAllowance(
+                tokenContract: tokenContract,
+                spenderAddress: spenderAddress,
+                amount: amount,
+                expirationLedger: try await expirationLedger()
+            ))
+        }
+        activityLog.info(
+            "Multi-signer approve: \(amount) DEMO for \(spender) (\(signerCountLabel(picked.chosen.count)))"
+        )
+        return .submitted(try await multiSignerApproveAllowanceWithChosenSigners(
+            tokenContract: tokenContract,
+            spenderAddress: spenderAddress,
+            amount: amount,
+            expirationLedger: try await expirationLedger(),
+            chosenSigners: picked.chosen,
+            delegatedSecrets: picked.delegatedSecrets,
+            ed25519Secrets: picked.ed25519Secrets
+        ))
     }
 
     // -------------------------------------------------------------------------

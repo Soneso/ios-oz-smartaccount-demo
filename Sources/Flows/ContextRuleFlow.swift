@@ -191,6 +191,14 @@ public final class ContextRuleFlow {
     internal var isAdding: Bool = false
     internal var isEditing: Bool = false
 
+    /// True while ``authorizeRuleChange(pick:submit:)`` runs; a second change
+    /// started meanwhile is refused.
+    private var isAuthorizingRuleChange: Bool = false
+
+    /// The signers of the edit in progress; set for the duration of
+    /// ``submitContextRuleEdits(diff:selectedSigners:reauthorization:onProgress:)``.
+    internal var editSigning: EditSigning?
+
     // -------------------------------------------------------------------------
     // MARK: - Init
     // -------------------------------------------------------------------------
@@ -458,21 +466,70 @@ public final class ContextRuleFlow {
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Public: loadAvailableSigners
+    // MARK: - Public: loadSigners
     // -------------------------------------------------------------------------
 
-    /// Loads unique signers from all context rules for the signer picker.
+    /// Loads the account's signers and the signers a change to its context
+    /// rules requires, from one read of the rules. Every rule change calls
+    /// this right before it submits, so the picker reflects the rules as they
+    /// are now.
     ///
-    /// Called before showing the signer picker on multi-signer removal.
-    /// On any failure, returns an empty list so the screen falls back to single-signer mode.
-    ///
-    /// - Returns: `[TransferSignerInfo]` with signing capability flags.
-    public func loadAvailableSigners() async -> [TransferSignerInfo] {
-        return await MultiSignerRegistration.loadAvailableSigners(
+    /// A change to the context rules is a call to the account itself, so the
+    /// requirement is that of a call to the connected contract.
+    public func loadSigners() async -> SignerLoadResult {
+        guard let contractId = demoState.contractId else { return .loaded(.empty) }
+        return await SignerRequirements.load(
             demoState: demoState,
             activityLog: activityLog,
-            contextRuleManager: contextRuleManager
+            contextRuleManager: contextRuleManager,
+            context: .callContract(contractAddress: contractId),
+            ledgerSource: ledgerSource
         )
+    }
+
+    /// The submit entry point of every context-rule change (create, edit,
+    /// remove): loads the signers with ``loadSigners()`` and waits for them,
+    /// lets `pick` choose the signers when the change needs more than the
+    /// connected passkey, then runs `submit` with them and the requirement
+    /// they were chosen for. A selection of only the connected passkey reaches
+    /// `submit` as ``PickedSigners/connectedPasskey``. A second change started
+    /// while one is in progress is refused with `.inProgress`.
+    /// Nothing is submitted while the load is pending, after it failed, or
+    /// after the picker was dismissed.
+    ///
+    /// - Parameters:
+    ///   - pick: Shows the signer picker for the load and returns the chosen
+    ///     signers, or `nil` when the user dismissed it.
+    ///   - submit: Submits the change with the signers.
+    public func authorizeRuleChange<Value: Sendable>(
+        pick: (SignerLoad) async -> PickedSigners?,
+        submit: (AuthorizedSigners) async throws -> Value
+    ) async rethrows -> AuthorizedSubmission<Value> {
+        guard !isAuthorizingRuleChange else { return .inProgress }
+        isAuthorizingRuleChange = true
+        defer { isAuthorizingRuleChange = false }
+        let authorization = await SignerRequirements.authorize(
+            load: { await loadSigners() },
+            needsPicker: SignerRequirements.needsPicker,
+            pick: pick
+        )
+        guard case .submitted(let authorized) = authorization else {
+            return authorization.withoutSubmission()
+        }
+        let collapsed = MultiSignerRegistration.collapseForSinglePasskey(
+            chosenSigners: authorized.picked.chosen,
+            delegatedSecrets: authorized.picked.delegatedSecrets,
+            ed25519Secrets: authorized.picked.ed25519Secrets,
+            connectedCredentialId: demoState.credentialId
+        )
+        return .submitted(try await submit(AuthorizedSigners(
+            picked: PickedSigners(
+                chosen: collapsed.chosen,
+                delegatedSecrets: collapsed.delegatedSecrets,
+                ed25519Secrets: collapsed.ed25519Secrets
+            ),
+            requirement: authorized.requirement
+        )))
     }
 
     // -------------------------------------------------------------------------

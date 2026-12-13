@@ -129,16 +129,7 @@ extension ContextRuleBuilderCore {
         fieldErrors = [:]
         errorMessage = nil
         submissionResult = nil
-
-        let needsPicker = createSignersLoaded &&
-            createAvailableSigners.count > 1 &&
-            !isSinglePasskeyTransfer(signersFor: createAvailableSigners)
-
-        if needsPicker {
-            showCreateSignerPicker = true
-            return
-        }
-        Task { await performSubmit(selectedSigners: [], delegatedSecrets: [:]) }
+        Task { await authorizeThenSubmit(editing: false) }
     }
 
     private func handleEditSubmitTap() {
@@ -159,19 +150,44 @@ extension ContextRuleBuilderCore {
             return
         }
 
-        // Multi-signer decision: a context-rule edit is an admin operation
-        // authorized by the wallet's signer set (the SDK selects the authorizing rule),
-        // not by the signers of the rule being edited. Gate on the same
-        // all-rules signer list create mode uses; the edit picker sheet
-        // already offers that list.
-        let needsPicker = createSignersLoaded &&
-            createAvailableSigners.count > 1 &&
-            !isSinglePasskeyTransfer(signersFor: createAvailableSigners)
-        if needsPicker {
-            showEditSignerPicker = true
-            return
+        Task { await authorizeThenSubmit(editing: true) }
+    }
+
+    /// Submits the rule change through ``ContextRuleFlow/authorizeRuleChange(pick:submit:)``,
+    /// which loads the signers and the requirement from the rules as they are
+    /// now and submits nothing until they have loaded. A context-rule change is
+    /// an admin operation authorized by the wallet's signer set (the SDK
+    /// selects the authorizing rule), not by the signers of the rule being
+    /// changed, so the picker offers every signer of the account.
+    @MainActor
+    private func authorizeThenSubmit(editing: Bool) async {
+        guard !isAuthorizing else { return }
+        isAuthorizing = true
+        defer { isAuthorizing = false }
+        let outcome = await resolvedFlow().authorizeRuleChange(
+            pick: { load in await presentSignerPicker(load, editing: editing) },
+            submit: { authorized in
+                let picked = authorized.picked
+                if editing {
+                    await performEditSubmit(
+                        chosenSigners: picked.chosen,
+                        delegatedSecrets: picked.delegatedSecrets,
+                        ed25519Secrets: picked.ed25519Secrets,
+                        requirement: authorized.requirement
+                    )
+                } else {
+                    await performSubmit(
+                        selectedSigners: picked.chosen,
+                        delegatedSecrets: picked.delegatedSecrets,
+                        ed25519Secrets: picked.ed25519Secrets
+                    )
+                }
+            }
+        )
+        if case .failed(let message) = outcome {
+            errorMessage = "\(message) Submit again to retry."
+            scrollTarget = Self.errorBannerAnchor
         }
-        Task { await performEditSubmit(chosenSigners: [], delegatedSecrets: [:], ed25519Secrets: [:]) }
     }
 
     private func isSinglePasskeyOperation(
@@ -234,10 +250,10 @@ extension ContextRuleBuilderCore {
     internal func performEditSubmit(
         chosenSigners: [any SmartAccountSignerProtocol],
         delegatedSecrets: [String: String],
-        ed25519Secrets: [Ed25519SecretKey: Data]
+        ed25519Secrets: [Ed25519SecretKey: Data],
+        requirement: SignerRequirement?
     ) async {
-        guard let editRuleId else { return }
-        guard !editSubmitting else { return }
+        guard let editRuleId, !editSubmitting else { return }
         editSubmitting = true
         isSubmitting = true
         editProgressMessage = ""
@@ -259,7 +275,8 @@ extension ContextRuleBuilderCore {
                     flow: flow,
                     editRuleId: editRuleId,
                     chosenSigners: chosenSigners,
-                    totalsHint: totalsHint
+                    totalsHint: totalsHint,
+                    reauthorization: editReauthorization(flow: flow, requirement: requirement)
                 )
             }
         } catch let MultiSignerRegistrationError.invalidDelegatedSigner(expected) {
@@ -284,7 +301,8 @@ extension ContextRuleBuilderCore {
         flow: ContextRuleFlow,
         editRuleId: UInt32,
         chosenSigners: [any SmartAccountSignerProtocol],
-        totalsHint: Int
+        totalsHint: Int,
+        reauthorization: EditReauthorization
     ) async {
         guard let selectedSigners = await resolveSelectedSigners(
             flow: flow,
@@ -300,6 +318,7 @@ extension ContextRuleBuilderCore {
             flow: flow,
             diff: resolvedDiff,
             selectedSigners: selectedSigners,
+            reauthorization: reauthorization,
             ruleId: editRuleId
         )
     }
@@ -366,12 +385,14 @@ extension ContextRuleBuilderCore {
         flow: ContextRuleFlow,
         diff: ContextRuleEditDiff,
         selectedSigners: [SelectedSignerEntry],
+        reauthorization: EditReauthorization,
         ruleId: UInt32
     ) async {
         do {
             let result = try await flow.submitContextRuleEdits(
                 diff: diff,
-                selectedSigners: selectedSigners
+                selectedSigners: selectedSigners,
+                reauthorization: reauthorization
             ) { message in
                 editProgressMessage = message
             }
@@ -386,32 +407,27 @@ extension ContextRuleBuilderCore {
 
     @MainActor
     private func handleEditSubmissionError(error: Error, totalOperations: Int) {
-        if isUserCancellation(error) {
-            editResult = ContextRuleEditResult(
-                success: false,
-                completedOperations: 0,
-                totalOperations: totalOperations,
-                partialDueToAuthGuard: false,
-                authGuardMessage: nil,
-                error: "Passkey authentication cancelled",
-                failedStep: nil,
-                transactionHashes: []
-            )
+        let message: String
+        if let named = namedPasskeyFailure(error, provider: demoState.webAuthnProvider) {
+            message = named
+            activityLog.error("Edit failed: \(named)")
+        } else if isUserCancellation(error) {
+            message = "Passkey authentication cancelled"
             activityLog.info("Edit cancelled by user")
         } else {
-            let safe = ActivityLogState.redact(actionableMessage(for: error))
-            editResult = ContextRuleEditResult(
-                success: false,
-                completedOperations: 0,
-                totalOperations: totalOperations,
-                partialDueToAuthGuard: false,
-                authGuardMessage: nil,
-                error: safe,
-                failedStep: nil,
-                transactionHashes: []
-            )
-            activityLog.error("Edit failed: \(safe)")
+            message = ActivityLogState.redact(actionableMessage(for: error))
+            activityLog.error("Edit failed: \(message)")
         }
+        editResult = ContextRuleEditResult(
+            success: false,
+            completedOperations: 0,
+            totalOperations: totalOperations,
+            partialDueToAuthGuard: false,
+            authGuardMessage: nil,
+            error: message,
+            failedStep: nil,
+            transactionHashes: []
+        )
     }
 
     @MainActor

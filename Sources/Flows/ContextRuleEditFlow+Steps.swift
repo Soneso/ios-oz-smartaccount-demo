@@ -135,23 +135,36 @@ extension ContextRuleFlow {
         )
     }
 
-    /// Runs a single edit step. Cancellations are caught and converted to a
-    /// failure outcome carrying the canonical "Passkey authentication
-    /// cancelled" copy so the result card renders the same wording across the
-    /// app.
+    /// Runs a single edit step with the signers ``nextStepSigners()``
+    /// returns. Cancellations are caught and converted to a failure outcome
+    /// carrying the canonical "Passkey authentication cancelled" copy so the
+    /// result card renders the same wording across the app.
     internal func runStep(
         step: String,
-        _ body: () async throws -> OZTransactionResult
+        _ body: ([OZSelectedSigner]) async throws -> OZTransactionResult
     ) async -> EditStepOutcome {
         do {
-            let result = try await withReadableRuleErrors(body)
+            let signers: [OZSelectedSigner]
+            switch try await nextStepSigners() {
+            case .sign(let renewed):
+                signers = renewed
+            case .stop(let reason):
+                activityLog.error("\(step) not submitted: \(reason)")
+                return .failed(EditStepFailure(step: step, error: reason))
+            }
+            let result = try await withReadableRuleErrors { try await body(signers) }
             if result.success {
+                editSigning?.submitted += 1
                 return .ok(result.hash)
             }
             let message = ActivityLogState.redact(result.error ?? "Unknown error")
             activityLog.error("\(step) failed: \(message)")
             return .failed(EditStepFailure(step: step, error: message))
         } catch {
+            if let named = namedPasskeyFailure(error, provider: demoState.webAuthnProvider) {
+                activityLog.error("\(step) failed: \(named)")
+                return .failed(EditStepFailure(step: step, error: named))
+            }
             if isUserCancellation(error) {
                 activityLog.info("Passkey authentication cancelled")
                 return .failed(
@@ -164,7 +177,37 @@ extension ContextRuleFlow {
         }
     }
 
-    // swiftlint:disable function_parameter_count function_body_length
+    /// The signers of the next transaction of the edit in progress. The first
+    /// transaction signs with the signers the edit was authorized with. Before
+    /// each later one the requirement of the authorizing rule is loaded again,
+    /// because an earlier transaction may have changed it (a removed policy, an
+    /// added signer); when it changed, the user chooses the signers again.
+    private func nextStepSigners() async throws -> NextStepSigners {
+        guard let signing = editSigning else {
+            preconditionFailure("runStep runs only inside submitContextRuleEdits")
+        }
+        guard signing.submitted > 0, let reauthorization = signing.reauthorization else {
+            return .sign(signing.signers)
+        }
+        switch await loadSigners() {
+        case .failed(let message):
+            return .stop(message)
+        case .loaded(let load):
+            let keys = EditSigning.keys(of: load.requirement)
+            guard keys != signing.requirementKeys else { return .sign(signing.signers) }
+            guard let renewed = try await reauthorization.reselect(load) else {
+                return .stop(
+                    "The previous step changed the signers this rule requires, and new signers were not " +
+                    "chosen. The remaining changes were not submitted."
+                )
+            }
+            editSigning?.signers = renewed
+            editSigning?.requirementKeys = keys
+            return .sign(renewed)
+        }
+    }
+
+    // swiftlint:disable function_body_length
 
     /// Runs the modify-policy step. Splits on the policy type: threshold-only
     /// is a single `set_threshold` call; all other shapes are remove + re-add.
@@ -173,7 +216,6 @@ extension ContextRuleFlow {
         ruleId: UInt32,
         entry: EditPolicyEntry,
         step: String,
-        selectedSigners: [OZSelectedSigner],
         onProgress: @MainActor @Sendable (String) -> Void
     ) async -> ModifyPolicyOutcome {
         if entry.info?.type == "threshold" {
@@ -182,7 +224,6 @@ extension ContextRuleFlow {
                 ruleId: ruleId,
                 entry: entry,
                 step: step,
-                selectedSigners: selectedSigners,
                 onProgress: onProgress
             )
         }
@@ -215,11 +256,10 @@ extension ContextRuleFlow {
             onChainId: onChainId,
             spec: spec,
             step: step,
-            selectedSigners: selectedSigners,
             onProgress: onProgress
         )
     }
-    // swiftlint:enable function_parameter_count function_body_length
+    // swiftlint:enable function_body_length
 
     // swiftlint:disable function_parameter_count function_body_length
     private func runRemoveAndReAddPolicy(
@@ -229,16 +269,15 @@ extension ContextRuleFlow {
         onChainId: UInt32,
         spec: PolicyInstallSpec,
         step: String,
-        selectedSigners: [OZSelectedSigner],
         onProgress: @MainActor @Sendable (String) -> Void
     ) async -> ModifyPolicyOutcome {
         let removeStep = "\(step) (remove)"
         onProgress("\(step) (removing old)...")
-        let removeOutcome = await runStep(step: removeStep) {
+        let removeOutcome = await runStep(step: removeStep) { signers in
             try await manager.removePolicyFromRule(
                 ruleId: ruleId,
                 policyId: onChainId,
-                selectedSigners: selectedSigners
+                selectedSigners: signers
             )
         }
         let removeHash: String?
@@ -258,13 +297,13 @@ extension ContextRuleFlow {
 
         let reAddStep = "\(step) (re-add)"
         onProgress("\(step) (adding new)...")
-        let addOutcome = await runStep(step: reAddStep) {
+        let addOutcome = await runStep(step: reAddStep) { signers in
             try await self.dispatchAddPolicy(
                 manager: manager,
                 ruleId: ruleId,
                 policyAddress: entry.address,
                 spec: spec,
-                selectedSigners: selectedSigners
+                selectedSigners: signers
             )
         }
         switch addOutcome {

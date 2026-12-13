@@ -281,36 +281,36 @@ struct ContextRuleFlowFallbackTests {
 @Suite("ContextRuleFlow: Available Signers")
 struct ContextRuleFlowSignersTests {
 
-    @Test("loadAvailableSigners returns signers from rules")
+    @Test("loadSigners returns signers from rules")
     @MainActor
-    func loadAvailableSigners_returnsFromRules() async {
+    func loadSigners_returnsFromRules() async {
         let made = ContextRuleFixtures.makeFlow()
         made.manager.listResult = [ContextRuleFixtures.defaultRule(id: 1)]
 
-        let signers = await made.flow.loadAvailableSigners()
+        let signers = await made.flow.loadSigners().load?.signers
 
-        #expect(!signers.isEmpty)
+        #expect(signers?.isEmpty == false)
     }
 
-    @Test("loadAvailableSigners when not connected returns empty")
+    @Test("loadSigners when not connected loads no signers")
     @MainActor
-    func loadAvailableSigners_notConnected_empty() async {
+    func loadSigners_notConnected_empty() async {
         let made = ContextRuleFixtures.makeFlow(state: ContextRuleFixtures.disconnectedState())
 
-        let signers = await made.flow.loadAvailableSigners()
+        let signers = await made.flow.loadSigners().load?.signers
 
-        #expect(signers.isEmpty)
+        #expect(signers?.isEmpty == true)
     }
 
-    @Test("loadAvailableSigners on SDK error returns empty")
+    @Test("loadSigners on SDK error is a failure")
     @MainActor
-    func loadAvailableSigners_sdkError_empty() async {
+    func loadSigners_sdkError_failure() async {
         let made = ContextRuleFixtures.makeFlow()
         made.manager.listError = MockContextRuleNetworkError(detail: "error")
 
-        let signers = await made.flow.loadAvailableSigners()
+        let result = await made.flow.loadSigners()
 
-        #expect(signers.isEmpty)
+        #expect(result.failureMessage?.hasPrefix("Could not load the account's signers: ") == true)
     }
 
     @Test("isSinglePasskeyRemoval — single connected passkey returns true")

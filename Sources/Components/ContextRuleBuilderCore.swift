@@ -137,9 +137,14 @@ public struct ContextRuleBuilderCore: View {
     // MARK: - Multi-signer state
     // -------------------------------------------------------------------------
 
-    @State internal var createAvailableSigners: [TransferSignerInfo] = []
-    @State internal var createSignersLoaded: Bool = false
-    @State internal var showCreateSignerPicker: Bool = false
+    /// True from the submit tap until the change was submitted, failed to
+    /// load its signers, or its picker was dismissed.
+    @State internal var isAuthorizing: Bool = false
+
+    /// The signer pickers of a rule creation and of an edit; each keeps the
+    /// submission suspended while it is open.
+    @StateObject internal var createPicker = SignerPickerPresenter()
+    @StateObject internal var editPicker = SignerPickerPresenter()
 
     // -------------------------------------------------------------------------
     // MARK: - Edit-mode state
@@ -157,7 +162,6 @@ public struct ContextRuleBuilderCore: View {
     @State internal var editResult: ContextRuleEditResult?
     @State internal var editProgressMessage: String = ""
     @State internal var editSubmitting: Bool = false
-    @State internal var showEditSignerPicker: Bool = false
 
     // -------------------------------------------------------------------------
     // MARK: - Computed
@@ -179,12 +183,14 @@ public struct ContextRuleBuilderCore: View {
             let diff = currentEditDiff
             return demoState.isConnected &&
                 !isSubmitting &&
+                !isAuthorizing &&
                 !ruleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                 !editFullySucceeded &&
                 !(diff?.isEmpty ?? true)
         }
         return demoState.isConnected &&
             !isSubmitting &&
+            !isAuthorizing &&
             !ruleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !signers.isEmpty &&
             !createdSuccessfully
@@ -220,15 +226,10 @@ public struct ContextRuleBuilderCore: View {
                 .task { @MainActor in
                     if flow == nil { _ = resolvedFlow() }
                 }
-                .task { await loadAvailableSigners() }
                 .task(id: editRuleId) { await loadRuleIfNeeded() }
                 .task(id: spendingLimitGuardedToken) { await resolveSpendingLimitDecimals() }
-                .sheet(isPresented: $showCreateSignerPicker) {
-                    signerPickerSheet
-                }
-                .sheet(isPresented: $showEditSignerPicker) {
-                    editSignerPickerSheet
-                }
+                .signerPicker(createPicker) { request in signerPickerSheet(request) }
+                .signerPicker(editPicker) { request in editSignerPickerSheet(request) }
                 .snackbar($snackbarMessage)
                 .onChange(of: scrollTarget) { _, target in
                     guard let target else { return }
@@ -543,13 +544,6 @@ public struct ContextRuleBuilderCore: View {
         )
         flow = newFlow
         return newFlow
-    }
-
-    @MainActor
-    internal func loadAvailableSigners() async {
-        guard demoState.isConnected else { return }
-        createAvailableSigners = await resolvedFlow().loadAvailableSigners()
-        createSignersLoaded = true
     }
 
     // -------------------------------------------------------------------------

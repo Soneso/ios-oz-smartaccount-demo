@@ -165,14 +165,16 @@ enum InboxFixtures {
         coordination: MockCoordinationClient,
         contractCall: ContractCallOperationsType?,
         state: DemoState? = nil,
-        log: ActivityLogState = ActivityLogState()
+        log: ActivityLogState = ActivityLogState(),
+        loadSigners: @escaping @MainActor (String) async -> SignerLoadResult = { _ in .loaded(.empty) }
     ) -> ApprovalInboxFlow {
         let st = state ?? connectedState()
         return ApprovalInboxFlow(
             coordination: coordination,
             activityLog: log,
             demoState: st,
-            contractCallProvider: { contractCall }
+            contractCallProvider: { contractCall },
+            loadSigners: loadSigners
         )
     }
 }

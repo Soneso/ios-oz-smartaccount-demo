@@ -246,6 +246,21 @@ final class SignerPickerModel: ObservableObject {
     /// When `false` (no kit available), Ed25519 rows are non-interactive.
     let ed25519Available: Bool
 
+    /// The signers the operation must carry, or `nil` when the operation
+    /// accepts any selection.
+    let requirement: SignerRequirement?
+
+    /// Credential ids of the passkeys this device has stored. Required
+    /// passkeys among them start selected.
+    let storedCredentialIds: Set<String>
+
+    /// Address of the wallet session that was open when the picker opened.
+    /// Dismissal leaves that session open.
+    let walletAtOpen: String?
+
+    /// Row ids (`signer.uniqueKey`) of the signers `requirement` names.
+    private let requiredRowIds: Set<String>
+
     /// Set to `true` by `markConfirmed()` so `performDismissCleanup()` knows
     /// not to disconnect the wallet (the kit needs the session to sign).
     private(set) var didConfirm: Bool = false
@@ -258,12 +273,18 @@ final class SignerPickerModel: ObservableObject {
         availableSigners: [TransferSignerInfo],
         connectedCredentialId: String?,
         walletConnector: (any WalletConnector)?,
-        ed25519Available: Bool = false
+        ed25519Available: Bool = false,
+        requirement: SignerRequirement? = nil,
+        storedCredentialIds: Set<String> = []
     ) {
         self.availableSigners = availableSigners
         self.connectedCredentialId = connectedCredentialId
         self.walletConnector = walletConnector
         self.ed25519Available = ed25519Available
+        self.requirement = requirement
+        self.storedCredentialIds = storedCredentialIds
+        self.requiredRowIds = Set(requirement?.signers.map { $0.signer.uniqueKey } ?? [])
+        self.walletAtOpen = walletConnector?.connectedAddress
         if let connector = walletConnector {
             self.walletAvailable = !(connector is NoOpWalletConnectorMarker)
         } else {
@@ -279,6 +300,17 @@ final class SignerPickerModel: ObservableObject {
     /// Number of currently selected signers.
     var selectedCount: Int {
         rows.reduce(0) { $0 + ($1.isSelected ? 1 : 0) }
+    }
+
+    /// Required signers that are not selected, in list order.
+    var missingRequiredRows: [SignerPickerRow] {
+        rows.filter { requiredRowIds.contains($0.id) && !$0.isSelected }
+    }
+
+    /// Whether the confirm action is available: at least one signer is
+    /// selected and no required signer is missing.
+    var canConfirm: Bool {
+        selectedCount > 0 && missingRequiredRows.isEmpty
     }
 
     /// Whether any delegated row currently holds an active wallet session.
@@ -321,6 +353,9 @@ final class SignerPickerModel: ObservableObject {
     // MARK: - Lifecycle
     // -------------------------------------------------------------------------
 
+    /// Builds one row per signer. The connected passkey starts selected; with
+    /// a requirement, so does every required passkey this device has stored
+    /// and the required Stellar account signer whose wallet session is open.
     private func buildRows() {
         rows = availableSigners.map { info in
             let isConnectedPasskey: Bool
@@ -332,11 +367,27 @@ final class SignerPickerModel: ObservableObject {
             } else {
                 isConnectedPasskey = false
             }
-            return SignerPickerRow(
+            var row = SignerPickerRow(
                 signer: info.signer,
                 isConnected: isConnectedPasskey,
                 isSelected: isConnectedPasskey
             )
+            guard requiredRowIds.contains(row.id) else { return row }
+            switch row.kind {
+            case .passkey:
+                if let credId = SmartAccountBuilders.getCredentialIdStringFromSigner(signer: info.signer),
+                   storedCredentialIds.contains(credId) {
+                    row.isSelected = true
+                }
+            case .delegated:
+                if let walletAtOpen, row.delegatedAddress == walletAtOpen {
+                    row.auth = .walletConnected
+                    row.isSelected = true
+                }
+            case .ed25519:
+                break
+            }
+            return row
         }
     }
 
@@ -355,6 +406,8 @@ final class SignerPickerModel: ObservableObject {
         verifiedSecrets.removeAll()
         verifiedEd25519Secrets.removeAll()
         guard !didConfirm else { return }
+        // A session that was open before the picker opened is not the picker's to close.
+        if let walletAtOpen, walletConnector?.connectedAddress == walletAtOpen { return }
         await walletConnector?.disconnect()
     }
 
@@ -377,6 +430,10 @@ final class SignerPickerModel: ObservableObject {
     /// reason. On success, marks the model as confirmed so the wallet session
     /// is preserved past dismissal.
     func confirmSelection() -> ConfirmationResult? {
+        guard missingRequiredRows.isEmpty else {
+            validationError = "Select every required signer first."
+            return nil
+        }
         let selectedRows = rows.filter { $0.isSelected }
         guard !selectedRows.isEmpty else {
             validationError = "Select at least one signer."
@@ -590,57 +647,6 @@ final class SignerPickerModel: ObservableObject {
         openEd25519SignerKey = nil
         return nil
     }
-
-    // -------------------------------------------------------------------------
-    // MARK: - Row transitions (wallet)
-    // -------------------------------------------------------------------------
-
-    /// Drives the wallet pairing flow for the row at `index`.
-    ///
-    /// Transitions: `.none` → `.walletConnecting` → `.walletConnected`,
-    /// `.walletError`, or back to `.none` on a silent cancel.
-    func connectWallet(at index: Int) async {
-        guard rows.indices.contains(index) else { return }
-        guard let connector = walletConnector else { return }
-        guard let expectedAddress = rows[index].delegatedAddress else { return }
-
-        rows[index].auth = .walletConnecting
-
-        do {
-            try await connector.connect()
-        } catch let error as WalletConnectorError {
-            rows[index].auth = .walletError(error.errorDescription ?? "Wallet connection failed.")
-            return
-        } catch {
-            rows[index].auth = .walletError(error.localizedDescription)
-            return
-        }
-
-        guard let connectedAddress = connector.connectedAddress else {
-            // No session surfaced — treat as a silent cancellation.
-            rows[index].auth = .none
-            return
-        }
-
-        guard connectedAddress == expectedAddress else {
-            await connector.disconnect()
-            rows[index].auth = .walletError(
-                "Connected wallet address does not match this signer. Disconnected."
-            )
-            return
-        }
-
-        rows[index].auth = .walletConnected
-        rows[index].isSelected = true
-    }
-
-    /// Tears down the active wallet session and returns the row to `.none`.
-    func disconnectWallet(at index: Int) async {
-        guard rows.indices.contains(index) else { return }
-        await walletConnector?.disconnect()
-        rows[index].auth = .none
-        rows[index].isSelected = false
-    }
 }
 
 // ============================================================================
@@ -662,8 +668,9 @@ final class SignerPickerModel: ObservableObject {
 ///
 /// Wallet lifecycle: a connected wallet is preserved across the confirm path
 /// so the kit can sign with it. On dismiss-without-confirm (Cancel, drag-down,
-/// or the toolbar close), any active wallet session is disconnected on a
-/// best-effort basis and the verified-secrets map is cleared.
+/// or the toolbar close), a wallet session the picker opened is disconnected
+/// on a best-effort basis, a session that was open before the picker opened
+/// stays open, and the verified-secrets map is cleared.
 ///
 /// Shared between iOS and macOS. SwiftUI primitives only. On macOS or when no
 /// connector is supplied, the "Connect Wallet" button is hidden entirely and
@@ -702,6 +709,12 @@ public struct SignerPickerSheet: View {
     ///     button. Pass `true` when the kit is initialised (Ed25519 signing is
     ///     available via `kit.externalSigners`). Verified secrets are stored in
     ///     the picker's local cache.
+    ///   - requirement: The signers the operation must carry, or `nil`. With a
+    ///     requirement the sheet also preselects each required passkey in
+    ///     `storedCredentialIds` and the required Stellar account signer whose
+    ///     wallet session is open, lists the required signers that are not
+    ///     selected, and keeps confirm disabled until every one is selected.
+    ///   - storedCredentialIds: Credential ids of the passkeys this device has stored.
     ///   - description: Instructional text shown at the top of the sheet.
     ///   - confirmLabel: Label for the confirm toolbar button. Defaults to `"Sign Transfer"`.
     ///   - walletConnectLabel: Label for the wallet pairing button. Defaults to `"Connect Wallet"`.
@@ -713,6 +726,8 @@ public struct SignerPickerSheet: View {
         connectedCredentialId: String?,
         walletConnector: (any WalletConnector)?,
         ed25519Available: Bool = false,
+        requirement: SignerRequirement? = nil,
+        storedCredentialIds: Set<String> = [],
         description: String,
         confirmLabel: String = "Sign Transfer",
         walletConnectLabel: String = "Connect Wallet",
@@ -728,7 +743,9 @@ public struct SignerPickerSheet: View {
             availableSigners: availableSigners,
             connectedCredentialId: connectedCredentialId,
             walletConnector: walletConnector,
-            ed25519Available: ed25519Available
+            ed25519Available: ed25519Available,
+            requirement: requirement,
+            storedCredentialIds: storedCredentialIds
         ))
     }
 
@@ -753,7 +770,7 @@ public struct SignerPickerSheet: View {
                             handleConfirm()
                         }
                         .fontWeight(.semibold)
-                        .disabled(model.selectedCount == 0)
+                        .disabled(!model.canConfirm)
                         .accessibilityLabel(confirmButtonTitle)
                         .accessibilityHint("Confirms signer selection and initiates the action.")
                     }
@@ -811,6 +828,24 @@ public struct SignerPickerSheet: View {
             signerSection(title: "Passkey Signers", kind: .passkey)
             signerSection(title: "Stellar Account Signers", kind: .delegated)
             signerSection(title: "Ed25519 Signers", kind: .ed25519)
+        }
+
+        let missing = model.missingRequiredRows
+        if let requirement = model.requirement, !missing.isEmpty {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(
+                        "Rule \"\(requirement.ruleName)\" has no policies, so every one of its signers " +
+                        "must sign. Also select:"
+                    )
+                    ForEach(missing) { row in
+                        Text(TransferSignerInfo(signer: row.signer, canSign: false).messageLabel)
+                            .fontWeight(.semibold)
+                    }
+                }
+                .font(Typography.secondary)
+                .accessibilityElement(children: .combine)
+            }
         }
 
         if let error = model.validationError {

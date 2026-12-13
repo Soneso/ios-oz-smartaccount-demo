@@ -79,7 +79,7 @@ struct SmartAccountDemoApp: App {
         // We record the error so the first visible screen can surface it.
         do {
             let provider = try AppleWebAuthnProvider.create(rpId: DemoConfig.defaultRpId, rpName: DemoConfig.rpName)
-            demoState.setWebAuthnProvider(provider)
+            demoState.setWebAuthnProvider(RecordingWebAuthnProvider(provider))
         } catch {
             // Provider init failure is logged to the activity log. Passkey
             // ceremonies will fail at point-of-use with an actionable error.

@@ -61,13 +61,6 @@ public struct TransferScreenCore<TokenPickerContent: View & Sendable>: View { //
     @State private var amount: String = ""
 
     // -------------------------------------------------------------------------
-    // MARK: - Signer state
-    // -------------------------------------------------------------------------
-
-    @State private var availableSigners: [TransferSignerInfo] = []
-    @State private var signersLoaded: Bool = false
-
-    // -------------------------------------------------------------------------
     // MARK: - Operation state
     // -------------------------------------------------------------------------
 
@@ -78,19 +71,9 @@ public struct TransferScreenCore<TokenPickerContent: View & Sendable>: View { //
     // MARK: - Sheet state
     // -------------------------------------------------------------------------
 
-    @State private var showSignerPicker: Bool = false
-
-    // -------------------------------------------------------------------------
-    // MARK: - Continuation for multi-signer picker flow
-    // -------------------------------------------------------------------------
-
-    /// Suspends `handleTransferTap` while the signer-picker is in progress, so
-    /// `LoadingButton` stays in its loading state across the entire picker →
-    /// execute arc.
-    ///
-    /// Resumed exactly once per `handleTransferTap` invocation — on picker cancel,
-    /// or after `executeTransfer` resolves.
-    @State private var pickerContinuation: CheckedContinuation<Void, Never>?
+    /// The signer picker; it keeps the transfer suspended, and `LoadingButton`
+    /// loading, while it is open.
+    @StateObject private var picker = SignerPickerPresenter()
 
     // -------------------------------------------------------------------------
     // MARK: - Toast state
@@ -153,10 +136,7 @@ public struct TransferScreenCore<TokenPickerContent: View & Sendable>: View { //
 
     public var body: some View {
         formContainer
-            .task { await loadSigners() }
-            .sheet(isPresented: $showSignerPicker) {
-                signerPickerSheet
-            }
+            .signerPicker(picker) { request in signerPickerSheet(request) }
             .snackbar($snackbarMessage)
     }
 
@@ -427,24 +407,13 @@ public struct TransferScreenCore<TokenPickerContent: View & Sendable>: View { //
     private var transferActionSection: some View {
         Section {
             transferActionButton
-                .disabled(!isFormValid || transferResult != nil || demoState.kit == nil || !signersLoaded)
+                .disabled(!isFormValid || transferResult != nil || demoState.kit == nil)
                 .listRowInsets(EdgeInsets(
                     top: TransferScreenLayout.actionRowVerticalPadding,
                     leading: TransferScreenLayout.actionRowHorizontalPadding,
                     bottom: TransferScreenLayout.actionRowVerticalPadding,
                     trailing: TransferScreenLayout.actionRowHorizontalPadding
                 ))
-        } footer: {
-            transferActionFooter
-        }
-    }
-
-    @ViewBuilder
-    private var transferActionFooter: some View {
-        if !signersLoaded {
-            Text("Loading signers...")
-                .font(Typography.metadata)
-                .foregroundStyle(.tertiary)
         }
     }
 
@@ -490,33 +459,23 @@ public struct TransferScreenCore<TokenPickerContent: View & Sendable>: View { //
     // MARK: - Signer picker sheet
     // -------------------------------------------------------------------------
 
-    private var signerPickerSheet: some View {
+    private func signerPickerSheet(_ request: SignerPickerRequest) -> some View {
         SignerPickerSheet(
-            availableSigners: availableSigners,
+            availableSigners: request.load.signers,
             connectedCredentialId: demoState.credentialId,
             walletConnector: demoState.walletConnector,
             ed25519Available: demoState.isEd25519Available,
+            requirement: request.load.requirement,
+            storedCredentialIds: request.load.storedCredentialIds,
             description: "Choose which signers co-authorize this transfer. " +
                          "Enter a secret key or connect a wallet to enable signing for a Stellar account signer.",
-            onCancel: {
-                showSignerPicker = false
-                // User dismissed the picker without choosing — resume so
-                // LoadingButton returns to its enabled idle state.
-                resumePickerContinuation()
-            },
+            onCancel: { picker.finish(request.id, with: nil) },
             onConfirm: { chosenSigners, delegatedSecrets, ed25519Secrets in
-                showSignerPicker = false
-                // Execute the transfer immediately and resume the continuation
-                // once it completes so the button returns to idle only after
-                // the RPC round-trip finishes.
-                Task {
-                    await executeTransfer(
-                        chosenSigners: chosenSigners,
-                        delegatedSecrets: delegatedSecrets,
-                        ed25519Secrets: ed25519Secrets
-                    )
-                    resumePickerContinuation()
-                }
+                picker.finish(request.id, with: PickedSigners(
+                    chosen: chosenSigners,
+                    delegatedSecrets: delegatedSecrets,
+                    ed25519Secrets: ed25519Secrets
+                ))
             }
         )
     }
@@ -525,105 +484,38 @@ public struct TransferScreenCore<TokenPickerContent: View & Sendable>: View { //
     // MARK: - Actions
     // -------------------------------------------------------------------------
 
-    private func loadSigners() async {
-        availableSigners = await resolvedFlow().loadAvailableSigners()
-        signersLoaded = true
-    }
-
     private func handleTransferTap() async {
-        // Defensive guard: if a previous continuation was somehow left unresumed
-        // (e.g. rapid taps while the sheet was being dismissed), resume it now
-        // so the old task does not leak before we start a new flow.
-        resumePickerContinuation()
-
         errorMessage = nil
-        if shouldUseSingleSignerFastPath {
-            await executeSingleSignerTransfer()
-        } else {
-            // Suspend here so LoadingButton stays in its loading state across
-            // the entire picker → execute arc. The continuation is resumed
-            // exactly once:
-            //   - picker cancelled → resumePickerContinuation() in onCancel
-            //   - picker confirmed → resumePickerContinuation() after executeTransfer
-            await withCheckedContinuation { continuation in
-                pickerContinuation = continuation
-                showSignerPicker = true
-            }
-        }
-    }
-
-    /// Whether the single-signer fast path can be used to submit the transfer
-    /// without showing the signer picker.
-    ///
-    /// Eligible when: signers have not yet loaded (the SDK auto-resolves the
-    /// signer), there are no signers extracted from context rules (same), or the
-    /// only available signer is ready to sign right now. A single signer with
-    /// `canSign == false` (e.g. a wallet-backed delegated signer with no active
-    /// WalletConnect session) must instead go through the picker so the user
-    /// can explicitly connect the wallet — without that interaction, the SDK
-    /// rejects submission with "No signer available for address …" because
-    /// the external wallet adapter cannot sign for that address.
-    private var shouldUseSingleSignerFastPath: Bool {
-        if !signersLoaded || availableSigners.isEmpty { return true }
-        if availableSigners.count == 1 { return availableSigners[0].canSign }
-        return false
-    }
-
-    /// Resumes the pending picker continuation, if any, and clears it.
-    ///
-    /// Safe to call from any context that is already on the main actor (all
-    /// call sites are SwiftUI closures or `@MainActor`-annotated functions).
-    /// Calling when `pickerContinuation` is `nil` is a no-op.
-    private func resumePickerContinuation() {
-        pickerContinuation?.resume()
-        pickerContinuation = nil
-    }
-
-    private func executeSingleSignerTransfer() async {
         do {
-            let result = try await resolvedFlow().transfer(
+            // The flow loads the signers and the requirement from the rules as
+            // they are now and submits nothing until they have loaded.
+            let outcome = try await resolvedFlow().authorizeAndTransfer(
                 tokenContract: tokenContract,
                 recipient: recipient.trimmingCharacters(in: .whitespacesAndNewlines),
                 amount: amount.trimmingCharacters(in: .whitespacesAndNewlines),
-                tokenLabel: selectedToken.tokenLabel
+                tokenLabel: selectedToken.tokenLabel,
+                pick: picker.present
             )
-            transferResult = result
+            switch outcome {
+            case .submitted(let result):
+                transferResult = result
+            case .cancelled, .inProgress:
+                break
+            case .failed(let message):
+                errorMessage = "\(message) Tap Transfer to try again."
+            }
         } catch {
             handleTransferError(error)
         }
     }
 
     @MainActor
-    private func executeTransfer(
-        chosenSigners: [any SmartAccountSignerProtocol],
-        delegatedSecrets: [String: String],
-        ed25519Secrets: [Ed25519SecretKey: Data] = [:]
-    ) async {
-        errorMessage = nil
-        let theFlow = resolvedFlow()
-        if theFlow.isSinglePasskeyTransfer(chosenSigners) {
-            await executeSingleSignerTransfer()
-        } else {
-            do {
-                let result = try await theFlow.multiSignerTransfer(
-                    tokenContract: tokenContract,
-                    recipient: recipient.trimmingCharacters(in: .whitespacesAndNewlines),
-                    amount: amount.trimmingCharacters(in: .whitespacesAndNewlines),
-                    tokenLabel: selectedToken.tokenLabel,
-                    chosenSigners: chosenSigners,
-                    delegatedSecrets: delegatedSecrets,
-                    ed25519Secrets: ed25519Secrets
-                )
-                transferResult = result
-            } catch {
-                handleTransferError(error)
-            }
-        }
-    }
-
-    @MainActor
     private func handleTransferError(_ error: Error) {
-        if isUserCancellation(error) {
+        if let named = namedPasskeyFailure(error, provider: demoState.webAuthnProvider) {
+            errorMessage = named
+            activityLog.error(named)
+            postAccessibilityAnnouncement(named)
+        } else if isUserCancellation(error) {
             let message = "Passkey authentication cancelled"
             errorMessage = message
             activityLog.info(message)

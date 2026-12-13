@@ -86,6 +86,34 @@ public struct DelegationResult: Sendable, Equatable {
     }
 }
 
+/// The delegation the screen's form describes, as the inputs of
+/// ``DelegateToAgentFlow/delegateToAgent(agentPublicKey:tokenContract:amount:periodLedgers:validUntilOffsetLedgers:tokenDecimals:ruleName:selectedSigners:delegatedSecrets:ed25519Secrets:)``.
+public struct DelegationRequest: Sendable {
+
+    public let agentPublicKey: String
+    public let tokenContract: String
+    public let amount: String
+    public let periodLedgers: UInt32
+    public let validUntilOffsetLedgers: UInt32
+    public let tokenDecimals: Int
+
+    public init(
+        agentPublicKey: String,
+        tokenContract: String,
+        amount: String,
+        periodLedgers: UInt32,
+        validUntilOffsetLedgers: UInt32,
+        tokenDecimals: Int
+    ) {
+        self.agentPublicKey = agentPublicKey
+        self.tokenContract = tokenContract
+        self.amount = amount
+        self.periodLedgers = periodLedgers
+        self.validUntilOffsetLedgers = validUntilOffsetLedgers
+        self.tokenDecimals = tokenDecimals
+    }
+}
+
 // ============================================================================
 // MARK: - DelegateToAgentFlow
 // ============================================================================
@@ -229,7 +257,7 @@ public final class DelegateToAgentFlow {
     /// Delegates to ``ContextRuleFlow/resolveSpendingLimitDecimals(forGuardedToken:)``:
     /// the native token resolves without a network call; a custom token's
     /// `decimals()` is fetched on-chain. The amount-to-base-units conversion in
-    /// ``delegateToAgent(agentPublicKey:tokenContract:amount:periodLedgers:validUntilOffsetLedgers:tokenDecimals:ruleName:)``
+    /// ``delegateToAgent(agentPublicKey:tokenContract:amount:periodLedgers:validUntilOffsetLedgers:tokenDecimals:ruleName:selectedSigners:delegatedSecrets:ed25519Secrets:)``
     /// must use the value returned here so the cap is scaled with the correct
     /// precision.
     public func resolveTokenDecimals(_ tokenContract: String) async throws -> Int {
@@ -239,6 +267,37 @@ public final class DelegateToAgentFlow {
     // -------------------------------------------------------------------------
     // MARK: - Delegate
     // -------------------------------------------------------------------------
+
+    /// The submit entry point of the delegation screen: a context-rule change
+    /// through ``ContextRuleFlow/authorizeRuleChange(pick:submit:)`` that
+    /// delegates with
+    /// ``delegateToAgent(agentPublicKey:tokenContract:amount:periodLedgers:validUntilOffsetLedgers:tokenDecimals:ruleName:selectedSigners:delegatedSecrets:ed25519Secrets:)``.
+    /// Submits nothing while the signers load, after the load failed, or after
+    /// the picker was dismissed.
+    ///
+    /// - Parameters:
+    ///   - request: The delegation the screen's form describes.
+    ///   - pick: Shows the signer picker for the load and returns the
+    ///     chosen signers, or `nil` when the user dismissed it.
+    public func authorizeAndDelegate(
+        _ request: DelegationRequest,
+        pick: (SignerLoad) async -> PickedSigners?
+    ) async -> AuthorizedSubmission<DelegationResult> {
+        await contextRuleFlow.authorizeRuleChange(pick: pick) { authorized in
+            let picked = authorized.picked
+            return await delegateToAgent(
+                agentPublicKey: request.agentPublicKey,
+                tokenContract: request.tokenContract,
+                amount: request.amount,
+                periodLedgers: request.periodLedgers,
+                validUntilOffsetLedgers: request.validUntilOffsetLedgers,
+                tokenDecimals: request.tokenDecimals,
+                selectedSigners: picked.chosen,
+                delegatedSecrets: picked.delegatedSecrets,
+                ed25519Secrets: picked.ed25519Secrets
+            )
+        }
+    }
 
     /// Composes and submits ONE `addContextRule` call delegating scoped,
     /// spend-capped, time-bounded authority to the agent.
@@ -257,6 +316,9 @@ public final class DelegateToAgentFlow {
     ///   - tokenDecimals: The guarded token's decimal scale (from
     ///     ``resolveTokenDecimals(_:)``).
     ///   - ruleName: Human-readable rule name written on-chain.
+    ///   - selectedSigners: Signers that authorize the new rule, with the
+    ///     verified secrets of the delegated and Ed25519 ones; empty submits
+    ///     through the connected passkey.
     /// - Returns: A ``DelegationResult``; on failure ``DelegationResult/error``
     ///   is sanitised and safe to display verbatim.
     public func delegateToAgent(
@@ -266,7 +328,10 @@ public final class DelegateToAgentFlow {
         periodLedgers: UInt32,
         validUntilOffsetLedgers: UInt32,
         tokenDecimals: Int,
-        ruleName: String = DelegateToAgentFlow.defaultRuleName
+        ruleName: String = DelegateToAgentFlow.defaultRuleName,
+        selectedSigners: [any OZSmartAccountSigner] = [],
+        delegatedSecrets: [String: String] = [:],
+        ed25519Secrets: [Ed25519SecretKey: Data] = [:]
     ) async -> DelegationResult {
         guard !isSubmitting else {
             return DelegationResult(success: false, error: "A delegation is already in progress.")
@@ -361,17 +426,12 @@ public final class DelegateToAgentFlow {
                 validUntil: validUntil,
                 signers: [agentSigner],
                 policies: [policy],
-                selectedSigners: [],
-                delegatedSecrets: [:]
+                selectedSigners: selectedSigners,
+                delegatedSecrets: delegatedSecrets,
+                ed25519Secrets: ed25519Secrets
             )
         } catch {
-            if isUserCancellation(error) {
-                activityLog.info("Passkey authentication cancelled")
-                return DelegationResult(success: false, error: "Passkey authentication cancelled")
-            }
-            let message = ActivityLogState.redact(actionableMessage(for: error))
-            activityLog.error("Delegation failed: \(message)")
-            return DelegationResult(success: false, error: message)
+            return submissionFailure(error)
         }
 
         guard result.success else {
@@ -391,5 +451,22 @@ public final class DelegateToAgentFlow {
                 verifierAddress: ed25519VerifierAddress
             )
         )
+    }
+
+    /// Logs a failed rule submission and returns its displayable result: the
+    /// passkey that failed to sign, a cancelled passkey prompt, or the
+    /// sanitised error.
+    private func submissionFailure(_ error: Error) -> DelegationResult {
+        if let named = namedPasskeyFailure(error, provider: contextRuleFlow.demoState.webAuthnProvider) {
+            activityLog.error("Delegation failed: \(named)")
+            return DelegationResult(success: false, error: named)
+        }
+        if isUserCancellation(error) {
+            activityLog.info("Passkey authentication cancelled")
+            return DelegationResult(success: false, error: "Passkey authentication cancelled")
+        }
+        let message = ActivityLogState.redact(actionableMessage(for: error))
+        activityLog.error("Delegation failed: \(message)")
+        return DelegationResult(success: false, error: message)
     }
 }

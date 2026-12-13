@@ -145,7 +145,8 @@ enum ApproveFixtures {
         ctxManager: MockContextRuleManager = MockContextRuleManager(),
         allowanceFetcher: MockAllowanceFetcher = MockAllowanceFetcher(),
         state: DemoState? = nil,
-        log: ActivityLogState? = nil
+        log: ActivityLogState? = nil,
+        ledgerSource: (any LatestLedgerSource)? = nil
     ) -> MadeApproveFlow {
         let st = state ?? connectedState()
         let lg = log ?? ActivityLogState()
@@ -156,7 +157,8 @@ enum ApproveFixtures {
             contractCallOperations: contractOps,
             multiSignerOperations: multiOps,
             contextRuleManager: ctxManager,
-            allowanceFetcher: allowanceFetcher
+            allowanceFetcher: allowanceFetcher,
+            ledgerSource: ledgerSource
         )
         return MadeApproveFlow(
             flow: flow,

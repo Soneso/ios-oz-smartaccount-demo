@@ -16,7 +16,7 @@ import Testing
 // MARK: - Helpers
 // ============================================================================
 
-private enum DelegateFixtures {
+enum DelegateFixtures {
 
     static let agentKeyHex = String(repeating: "ab", count: 32)
     static let tokenContract = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"

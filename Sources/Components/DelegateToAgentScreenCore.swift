@@ -132,6 +132,10 @@ public struct DelegateToAgentScreenCore: View {
     // -------------------------------------------------------------------------
 
     @State private var isSubmitting: Bool = false
+
+    /// The signer picker; it keeps the submit button loading while it is open.
+    @StateObject private var picker = SignerPickerPresenter()
+
     @State private var errorMessage: String?
     @State private var result: DelegationResult?
     @State private var resultExpiry: DelegateExpiryOption = .oneDay
@@ -174,7 +178,34 @@ public struct DelegateToAgentScreenCore: View {
         }
         .onAppear { prefillToken() }
         .task(id: tokenContract) { await resolveTokenDecimals() }
+        .signerPicker(picker) { request in signerPickerSheet(request) }
         .snackbar($snackbarMessage)
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: - Signer picker sheet
+    // -------------------------------------------------------------------------
+
+    private func signerPickerSheet(_ request: SignerPickerRequest) -> some View {
+        SignerPickerSheet(
+            availableSigners: request.load.signers,
+            connectedCredentialId: demoState.credentialId,
+            walletConnector: demoState.walletConnector,
+            ed25519Available: demoState.isEd25519Available,
+            requirement: request.load.requirement,
+            storedCredentialIds: request.load.storedCredentialIds,
+            description: "Choose which signers co-authorize this delegation. " +
+                         "Enter a secret key or connect a wallet to enable signing for a Stellar account signer.",
+            confirmLabel: "Delegate",
+            onCancel: { picker.finish(request.id, with: nil) },
+            onConfirm: { chosenSigners, delegatedSecrets, ed25519Secrets in
+                picker.finish(request.id, with: PickedSigners(
+                    chosen: chosenSigners,
+                    delegatedSecrets: delegatedSecrets,
+                    ed25519Secrets: ed25519Secrets
+                ))
+            }
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -526,7 +557,9 @@ public struct DelegateToAgentScreenCore: View {
         errorMessage = nil
         defer { isSubmitting = false }
 
-        let submitted = await flow.delegateToAgent(
+        // The flow loads the signers and the requirement from the rules as they
+        // are now and submits nothing until they have loaded.
+        let request = DelegationRequest(
             agentPublicKey: agentKey,
             tokenContract: trimmedToken,
             amount: amount.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -534,13 +567,24 @@ public struct DelegateToAgentScreenCore: View {
             validUntilOffsetLedgers: expiry.offset,
             tokenDecimals: tokenDecimals
         )
+        let outcome = await flow.authorizeAndDelegate(request, pick: picker.present)
+        showDelegationOutcome(outcome)
+    }
 
-        if submitted.success {
+    /// Shows the result of a submitted delegation, or the message of a failed
+    /// signer load; a dismissed picker or a change already in progress shows nothing.
+    private func showDelegationOutcome(_ outcome: AuthorizedSubmission<DelegationResult>) {
+        switch outcome {
+        case .submitted(let submitted) where submitted.success:
             resultExpiry = expiry
             result = submitted
             postAccessibilityAnnouncement("Agent authorised")
-        } else {
+        case .submitted(let submitted):
             errorMessage = submitted.error ?? "Delegation failed."
+        case .cancelled, .inProgress:
+            break
+        case .failed(let message):
+            errorMessage = "\(message) Tap Delegate to Agent to try again."
         }
     }
 

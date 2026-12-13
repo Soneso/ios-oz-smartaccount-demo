@@ -317,10 +317,10 @@ struct ApproveFlowIsSinglePasskeyApprovalTests {
 // MARK: - loadAvailableSigners
 // ============================================================================
 
-@Suite("ApproveFlow: loadAvailableSigners")
+@Suite("ApproveFlow: loadSigners")
 struct ApproveFlowLoadAvailableSignersTests {
 
-    @Test("Returns empty when contextRuleManager is nil")
+    @Test("Loads no signers when contextRuleManager is nil")
     @MainActor
     func nilManager_returnsEmpty() async {
         let state = ApproveFixtures.connectedState()
@@ -332,8 +332,8 @@ struct ApproveFlowLoadAvailableSignersTests {
             multiSignerOperations: MockMultiSignerContractCall(),
             contextRuleManager: nil
         )
-        let result = await flow.loadAvailableSigners()
-        #expect(result.isEmpty)
+        let result = await flow.loadSigners(tokenContract: ApproveFixtures.demoTokenContract)
+        #expect(result.load?.signers.isEmpty == true)
     }
 
     @Test("Returns extracted signers when rules contain passkey + delegated")
@@ -341,19 +341,19 @@ struct ApproveFlowLoadAvailableSignersTests {
     func returnsExtractedSigners() async {
         let made = ApproveFixtures.makeFlow()
         made.ctxManager.result = TransferFixtures.contextRuleWithPasskeyAndDelegated()
-        let result = await made.flow.loadAvailableSigners()
-        #expect(result.count == 2)
+        let result = await made.flow.loadSigners(tokenContract: ApproveFixtures.demoTokenContract)
+        #expect(result.load?.signers.count == 2)
     }
 
-    @Test("Returns empty on list failure and logs info")
+    @Test("A failed rule load is a failure that names the cause and is logged")
     @MainActor
-    func listFailure_returnsEmpty() async {
+    func listFailure_isFailure() async {
         let made = ApproveFixtures.makeFlow()
         made.ctxManager.error = MockTransferNetworkError(detail: "rpc down")
-        let result = await made.flow.loadAvailableSigners()
-        #expect(result.isEmpty)
-        let messages = made.log.entries.map(\.message)
-        #expect(messages.contains { $0.hasPrefix("Could not load signers: ") })
+        let result = await made.flow.loadSigners(tokenContract: ApproveFixtures.demoTokenContract)
+        let message = result.failureMessage
+        #expect(message?.hasPrefix("Could not load the account's signers: ") == true)
+        #expect(made.log.entries.contains { $0.level == .error && $0.message == message })
     }
 }
 

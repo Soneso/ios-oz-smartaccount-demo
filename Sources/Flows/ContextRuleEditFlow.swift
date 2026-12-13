@@ -154,8 +154,11 @@ public extension ContextRuleFlow {
     /// - Parameters:
     ///   - diff: The diff to execute. Caller should resolve expiry to an
     ///     absolute ledger via ``resolveEditDiffExpiry(_:)`` first.
-    ///   - selectedSigners: Multi-signer participants list. Empty triggers the
-    ///     single-passkey fast-path on each step.
+    ///   - selectedSigners: Multi-signer participants list for the first
+    ///     transaction. Empty triggers the single-passkey fast-path.
+    ///   - reauthorization: Renews the signers between transactions when the
+    ///     requirement of the authorizing rule changed; `nil` keeps
+    ///     `selectedSigners` for every transaction.
     ///   - onProgress: Callback fired with a verbatim step label before each
     ///     operation begins. The label format mirrors the inventory copy.
     /// - Returns: ``ContextRuleEditResult`` describing the outcome.
@@ -167,6 +170,7 @@ public extension ContextRuleFlow {
     func submitContextRuleEdits(
         diff: ContextRuleEditDiff,
         selectedSigners: [OZSelectedSigner],
+        reauthorization: EditReauthorization? = nil,
         onProgress: @MainActor @Sendable (String) -> Void
     ) async throws -> ContextRuleEditResult {
         guard !isEditing else {
@@ -176,7 +180,11 @@ public extension ContextRuleFlow {
             throw SmartAccountWalletException.NotConnected(message: "No wallet connected.")
         }
         isEditing = true
-        defer { isEditing = false }
+        editSigning = EditSigning(signers: selectedSigners, reauthorization: reauthorization)
+        defer {
+            isEditing = false
+            editSigning = nil
+        }
 
         if diff.isEmpty {
             return ContextRuleEditResult(
@@ -199,11 +207,11 @@ public extension ContextRuleFlow {
         if diff.nameChanged {
             let step = "Updating rule name"
             onProgress("Updating rule #\(diff.ruleId)...")
-            let outcome = await runStep(step: step) {
+            let outcome = await runStep(step: step) { signers in
                 try await manager.updateContextRuleName(
                     ruleId: diff.ruleId,
                     newName: diff.newName ?? "",
-                    selectedSigners: selectedSigners
+                    selectedSigners: signers
                 )
             }
             switch outcome {
@@ -221,12 +229,12 @@ public extension ContextRuleFlow {
         for (index, entry) in diff.newSigners.enumerated() {
             let step = "Adding signer \(index + 1) of \(diff.newSigners.count)"
             onProgress("Updating rule #\(diff.ruleId)...")
-            let outcome = await runStep(step: step) {
+            let outcome = await runStep(step: step) { signers in
                 try await self.dispatchAddSigner(
                     manager: manager,
                     ruleId: diff.ruleId,
                     entry: entry,
-                    selectedSigners: selectedSigners
+                    selectedSigners: signers
                 )
             }
             switch outcome {
@@ -256,11 +264,11 @@ public extension ContextRuleFlow {
                     transactionHashes: hashes
                 )
             }
-            let outcome = await runStep(step: step) {
+            let outcome = await runStep(step: step) { signers in
                 try await manager.removeSignerFromRule(
                     ruleId: diff.ruleId,
                     signerId: onChainId,
-                    selectedSigners: selectedSigners
+                    selectedSigners: signers
                 )
             }
             switch outcome {
@@ -323,11 +331,11 @@ public extension ContextRuleFlow {
                     transactionHashes: hashes
                 )
             }
-            let outcome = await runStep(step: step) {
+            let outcome = await runStep(step: step) { signers in
                 try await manager.removePolicyFromRule(
                     ruleId: diff.ruleId,
                     policyId: onChainId,
-                    selectedSigners: selectedSigners
+                    selectedSigners: signers
                 )
             }
             switch outcome {
@@ -349,7 +357,6 @@ public extension ContextRuleFlow {
                 ruleId: diff.ruleId,
                 entry: entry,
                 step: step,
-                selectedSigners: selectedSigners,
                 onProgress: onProgress
             )
             switch outcome {
@@ -388,13 +395,13 @@ public extension ContextRuleFlow {
                     transactionHashes: hashes
                 )
             }
-            let outcome = await runStep(step: step) {
+            let outcome = await runStep(step: step) { signers in
                 try await self.dispatchAddPolicy(
                     manager: manager,
                     ruleId: diff.ruleId,
                     policyAddress: entry.address,
                     spec: spec,
-                    selectedSigners: selectedSigners
+                    selectedSigners: signers
                 )
             }
             switch outcome {
@@ -412,11 +419,11 @@ public extension ContextRuleFlow {
         if diff.expiryChanged {
             let step = "Updating expiration"
             onProgress("Updating rule #\(diff.ruleId)...")
-            let outcome = await runStep(step: step) {
+            let outcome = await runStep(step: step) { signers in
                 try await manager.updateContextRuleValidUntil(
                     ruleId: diff.ruleId,
                     newValidUntil: diff.newExpiry,
-                    selectedSigners: selectedSigners
+                    selectedSigners: signers
                 )
             }
             switch outcome {
@@ -443,4 +450,55 @@ public extension ContextRuleFlow {
         )
     }
     // swiftlint:enable cyclomatic_complexity function_body_length
+}
+
+// ============================================================================
+// MARK: - Signers of a multi-transaction edit
+// ============================================================================
+
+/// Renews the signers of a multi-transaction context-rule edit when an
+/// earlier transaction changed the requirement of the authorizing rule.
+public struct EditReauthorization {
+
+    /// The requirement the edit's first signers were chosen for.
+    public let requirement: SignerRequirement?
+
+    /// Asks the user to choose the signers for `load` again and returns them,
+    /// or `nil` when the user dismissed the choice.
+    public let reselect: @MainActor (SignerLoad) async throws -> [OZSelectedSigner]?
+
+    /// Creates a reauthorization.
+    public init(
+        requirement: SignerRequirement?,
+        reselect: @escaping @MainActor (SignerLoad) async throws -> [OZSelectedSigner]?
+    ) {
+        self.requirement = requirement
+        self.reselect = reselect
+    }
+}
+
+/// The signers of the edit in progress, the requirement they were chosen for,
+/// and the number of transactions submitted so far.
+struct EditSigning {
+    var signers: [OZSelectedSigner]
+    var requirementKeys: Set<String>?
+    var submitted = 0
+    let reauthorization: EditReauthorization?
+
+    init(signers: [OZSelectedSigner], reauthorization: EditReauthorization?) {
+        self.signers = signers
+        self.requirementKeys = Self.keys(of: reauthorization?.requirement)
+        self.reauthorization = reauthorization
+    }
+
+    /// The signers a requirement names, as `uniqueKey` values; `nil` for no requirement.
+    static func keys(of requirement: SignerRequirement?) -> Set<String>? {
+        requirement.map { Set($0.signers.map(\.signer.uniqueKey)) }
+    }
+}
+
+/// What the next transaction of an edit signs with.
+enum NextStepSigners {
+    case sign([OZSelectedSigner])
+    case stop(String)
 }

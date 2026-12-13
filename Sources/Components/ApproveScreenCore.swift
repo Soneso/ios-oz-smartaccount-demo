@@ -90,25 +90,9 @@ public struct ApproveScreenCore: View { // swiftlint:disable:this type_body_leng
     @State private var amount: String = ""
     @State private var expiration: ApproveExpirationOption = .oneDay
 
-    // -------------------------------------------------------------------------
-    // MARK: - Signer state
-    // -------------------------------------------------------------------------
-
-    @State private var availableSigners: [TransferSignerInfo] = []
-    @State private var signersLoaded: Bool = false
-    @State private var showSignerPicker: Bool = false
-
-    // -------------------------------------------------------------------------
-    // MARK: - Continuation for multi-signer picker flow
-    // -------------------------------------------------------------------------
-
-    /// Suspends `handleApproveTap` while the signer-picker is in progress, so
-    /// `LoadingButton` stays in its loading state across the entire picker →
-    /// execute arc.
-    ///
-    /// Resumed exactly once per `handleApproveTap` invocation — on picker
-    /// cancel or after the final `executeAfterPicker` call resolves.
-    @State private var pickerContinuation: CheckedContinuation<Void, Never>?
+    /// The signer picker; it keeps the approval suspended, and `LoadingButton`
+    /// loading, while it is open.
+    @StateObject private var picker = SignerPickerPresenter()
 
     // -------------------------------------------------------------------------
     // MARK: - Operation state
@@ -185,14 +169,11 @@ public struct ApproveScreenCore: View { // swiftlint:disable:this type_body_leng
 
     public var body: some View {
         formContainer
-            .task { await loadSigners() }
             .onDisappear {
                 allowanceTask?.cancel()
                 allowanceTask = nil
             }
-            .sheet(isPresented: $showSignerPicker) {
-                signerPickerSheet
-            }
+            .signerPicker(picker) { request in signerPickerSheet(request) }
             .snackbar($snackbarMessage)
     }
 
@@ -504,21 +485,13 @@ public struct ApproveScreenCore: View { // swiftlint:disable:this type_body_leng
                     .disabled(
                         !isFormValid ||
                         approveResult != nil ||
-                        demoState.kit == nil ||
-                        !signersLoaded
+                        demoState.kit == nil
                     )
                     .accessibilityHint(
-                        isFormValid && signersLoaded
+                        isFormValid
                             ? "Submits the allowance approval."
                             : "Disabled until the form is valid."
                     )
-
-                if !signersLoaded {
-                    Text("Loading signers...")
-                        .font(Typography.metadata)
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                }
             }
             .listRowInsets(EdgeInsets(
                 top: Self.actionRowVerticalPadding,
@@ -685,34 +658,24 @@ public struct ApproveScreenCore: View { // swiftlint:disable:this type_body_leng
     // MARK: - Signer picker sheet
     // -------------------------------------------------------------------------
 
-    private var signerPickerSheet: some View {
+    private func signerPickerSheet(_ request: SignerPickerRequest) -> some View {
         SignerPickerSheet(
-            availableSigners: availableSigners,
+            availableSigners: request.load.signers,
             connectedCredentialId: demoState.credentialId,
             walletConnector: demoState.walletConnector,
             ed25519Available: demoState.isEd25519Available,
+            requirement: request.load.requirement,
+            storedCredentialIds: request.load.storedCredentialIds,
             description: "Choose which signers co-authorize this approval. " +
                          "Enter a secret key or connect a wallet to enable signing for a Stellar account signer.",
             confirmLabel: "Approve",
-            onCancel: {
-                showSignerPicker = false
-                // User dismissed the picker without choosing — resume so
-                // LoadingButton returns to its enabled idle state.
-                resumePickerContinuation()
-            },
+            onCancel: { picker.finish(request.id, with: nil) },
             onConfirm: { chosenSigners, delegatedSecrets, ed25519Secrets in
-                showSignerPicker = false
-                // Execute the approve inline and resume the continuation once
-                // it completes so the button returns to idle only after the
-                // RPC round-trip finishes.
-                Task {
-                    await executeAfterPicker(
-                        chosenSigners: chosenSigners,
-                        delegatedSecrets: delegatedSecrets,
-                        ed25519Secrets: ed25519Secrets
-                    )
-                    resumePickerContinuation()
-                }
+                picker.finish(request.id, with: PickedSigners(
+                    chosen: chosenSigners,
+                    delegatedSecrets: delegatedSecrets,
+                    ed25519Secrets: ed25519Secrets
+                ))
             }
         )
     }
@@ -721,128 +684,37 @@ public struct ApproveScreenCore: View { // swiftlint:disable:this type_body_leng
     // MARK: - Actions
     // -------------------------------------------------------------------------
 
-    private func loadSigners() async {
-        availableSigners = await resolvedFlow().loadAvailableSigners()
-        signersLoaded = true
-    }
-
     private func handleApproveTap() async {
-        // Defensive guard: if a previous continuation was somehow left unresumed
-        // (e.g. rapid taps while the sheet was being dismissed), resume it now
-        // so the old task does not leak before we start a new flow.
-        resumePickerContinuation()
-
         errorMessage = nil
-        if shouldUseSingleSignerFastPath {
-            await executeSingleSignerApprove()
-        } else {
-            // Suspend here so LoadingButton stays in its loading state across
-            // the entire picker → execute arc. The continuation is resumed
-            // exactly once:
-            //   - picker cancelled  → resumePickerContinuation() in onCancel
-            //   - picker confirmed  → resumePickerContinuation() after executeAfterPicker
-            await withCheckedContinuation { continuation in
-                pickerContinuation = continuation
-                showSignerPicker = true
+        guard let tokenContract else {
+            errorMessage = "DEMO token contract is not available."
+            return
+        }
+        let trimmedSpender = spender.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedAmount = amount.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            // The flow loads the signers and the requirement from the rules as
+            // they are now and submits nothing until they have loaded.
+            let outcome = try await resolvedFlow().authorizeAndApprove(
+                tokenContract: tokenContract,
+                spenderAddress: trimmedSpender,
+                amount: trimmedAmount,
+                expirationLedger: resolveAbsoluteLedger,
+                pick: picker.present
+            )
+            switch outcome {
+            case .submitted(let result):
+                await handleApproveOutcome(
+                    result: result,
+                    tokenContract: tokenContract,
+                    spender: trimmedSpender,
+                    amount: trimmedAmount
+                )
+            case .cancelled, .inProgress:
+                break
+            case .failed(let message):
+                errorMessage = "\(message) Tap Approve to try again."
             }
-        }
-    }
-
-    /// Whether the single-signer fast path can be used to submit the approval
-    /// without showing the signer picker.
-    ///
-    /// Eligible when: signers have not yet loaded (the SDK auto-resolves the
-    /// signer), there are no signers extracted from context rules (same), or the
-    /// only available signer is ready to sign right now. A single signer with
-    /// `canSign == false` (e.g. a wallet-backed delegated signer with no active
-    /// WalletConnect session) must instead go through the picker so the user
-    /// can explicitly connect the wallet — without that interaction, the SDK
-    /// rejects submission with "No signer available for address …" because
-    /// the external wallet adapter cannot sign for that address.
-    private var shouldUseSingleSignerFastPath: Bool {
-        if !signersLoaded || availableSigners.isEmpty { return true }
-        if availableSigners.count == 1 { return availableSigners[0].canSign }
-        return false
-    }
-
-    /// Resumes the pending picker continuation, if any, and clears it.
-    ///
-    /// Safe to call from any context that is already on the main actor (all
-    /// call sites are SwiftUI closures or `@MainActor`-annotated functions).
-    /// Calling when `pickerContinuation` is `nil` is a no-op.
-    private func resumePickerContinuation() {
-        pickerContinuation?.resume()
-        pickerContinuation = nil
-    }
-
-    @MainActor
-    private func executeSingleSignerApprove() async {
-        guard let tokenContract else {
-            errorMessage = "DEMO token contract is not available."
-            return
-        }
-        let trimmedSpender = spender.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedAmount = amount.trimmingCharacters(in: .whitespacesAndNewlines)
-        activityLog.info(
-            "Approving \(trimmedAmount) DEMO for \(spenderPrefix(trimmedSpender))..."
-        )
-        do {
-            let absoluteLedger = try await resolveAbsoluteLedger()
-            let result = try await resolvedFlow().approveAllowance(
-                tokenContract: tokenContract,
-                spenderAddress: trimmedSpender,
-                amount: trimmedAmount,
-                expirationLedger: absoluteLedger
-            )
-            await handleApproveOutcome(
-                result: result,
-                tokenContract: tokenContract,
-                spender: trimmedSpender,
-                amount: trimmedAmount
-            )
-        } catch {
-            handleApproveError(error)
-        }
-    }
-
-    @MainActor
-    private func executeAfterPicker(
-        chosenSigners: [any SmartAccountSignerProtocol],
-        delegatedSecrets: [String: String],
-        ed25519Secrets: [Ed25519SecretKey: Data] = [:]
-    ) async {
-        guard let tokenContract else {
-            errorMessage = "DEMO token contract is not available."
-            return
-        }
-        let trimmedSpender = spender.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedAmount = amount.trimmingCharacters(in: .whitespacesAndNewlines)
-        let theFlow = resolvedFlow()
-        if theFlow.isSinglePasskeyApproval(chosenSigners) {
-            await executeSingleSignerApprove()
-            return
-        }
-        activityLog.info(
-            "Multi-signer approve: \(trimmedAmount) DEMO for " +
-            "\(spenderPrefix(trimmedSpender))... (\(signerCountLabel(chosenSigners.count)))"
-        )
-        do {
-            let absoluteLedger = try await resolveAbsoluteLedger()
-            let result = try await theFlow.multiSignerApproveAllowanceWithChosenSigners(
-                tokenContract: tokenContract,
-                spenderAddress: trimmedSpender,
-                amount: trimmedAmount,
-                expirationLedger: absoluteLedger,
-                chosenSigners: chosenSigners,
-                delegatedSecrets: delegatedSecrets,
-                ed25519Secrets: ed25519Secrets
-            )
-            await handleApproveOutcome(
-                result: result,
-                tokenContract: tokenContract,
-                spender: trimmedSpender,
-                amount: trimmedAmount
-            )
         } catch {
             handleApproveError(error)
         }
@@ -882,7 +754,11 @@ public struct ApproveScreenCore: View { // swiftlint:disable:this type_body_leng
 
     @MainActor
     private func handleApproveError(_ error: Error) {
-        if isUserCancellation(error) {
+        if let named = namedPasskeyFailure(error, provider: demoState.webAuthnProvider) {
+            errorMessage = named
+            activityLog.error(named)
+            postAccessibilityAnnouncement(named)
+        } else if isUserCancellation(error) {
             let message = "Passkey authentication cancelled"
             errorMessage = message
             activityLog.info(message)
@@ -929,10 +805,6 @@ public struct ApproveScreenCore: View { // swiftlint:disable:this type_body_leng
             NSAccessibility.post(element: window, notification: .focusedUIElementChanged)
         }
         #endif
-    }
-
-    private func spenderPrefix(_ value: String) -> String {
-        value.count > 8 ? String(value.prefix(8)) : value
     }
 
     // -------------------------------------------------------------------------

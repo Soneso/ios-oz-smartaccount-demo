@@ -220,9 +220,10 @@ extension MainScreenFlow: MainScreenFlowType {}
 /// - Single-signer: one passkey ceremony, direct submit via `transactionOperations.transfer`.
 /// - Multi-signer: explicit signer list, orchestrated via `multiSignerManager.multiSignerTransfer`.
 ///
-/// On screen entry the caller calls `loadAvailableSigners()`. When the returned list has
-/// at most one entry the Transfer button submits directly. When the list has more than
-/// one entry the signer picker is shown first.
+/// On every Transfer tap the caller calls `loadSigners(tokenContract:)` and waits
+/// for it. When the loaded list is empty or contains only the connected passkey
+/// the transfer submits directly; otherwise the signer picker is shown first. A
+/// failed load submits nothing.
 ///
 /// Thread safety:
 /// `TransferFlow` is `@MainActor` because it mutates `DemoState` and `ActivityLogState`.
@@ -243,6 +244,7 @@ public final class TransferFlow {
     private let multiSignerManager: any MultiSignerManagerType
     private let contextRuleManager: (any ContextRuleManagerType)?
     private let mainScreenFlow: (any MainScreenFlowType)?
+    private let ledgerSource: (any LatestLedgerSource)?
 
     // -------------------------------------------------------------------------
     // MARK: - Re-entrancy guard
@@ -262,16 +264,19 @@ public final class TransferFlow {
     ///   - transactionOperations: Adapter over `OZTransactionOperations`.
     ///   - multiSignerManager: Adapter over `OZMultiSignerManager`.
     ///   - contextRuleManager: Adapter over `OZContextRuleManager` for signer loading.
-    ///     `nil` causes `loadAvailableSigners()` to return an empty list.
+    ///     `nil` causes `loadSigners(tokenContract:)` to load no signers.
     ///   - mainScreenFlow: Used to refresh balances after a successful transfer.
     ///     `nil` skips balance refresh (unit tests).
+    ///   - ledgerSource: The latest ledger, against which rule expiry is judged;
+    ///     `nil` counts no rule as expired.
     public init(
         demoState: DemoState,
         activityLog: ActivityLogState,
         transactionOperations: any TransactionOperationsType,
         multiSignerManager: any MultiSignerManagerType,
         contextRuleManager: (any ContextRuleManagerType)? = nil,
-        mainScreenFlow: (any MainScreenFlowType)? = nil
+        mainScreenFlow: (any MainScreenFlowType)? = nil,
+        ledgerSource: (any LatestLedgerSource)? = nil
     ) {
         self.demoState = demoState
         self.activityLog = activityLog
@@ -279,26 +284,72 @@ public final class TransferFlow {
         self.multiSignerManager = multiSignerManager
         self.contextRuleManager = contextRuleManager
         self.mainScreenFlow = mainScreenFlow
+        self.ledgerSource = ledgerSource
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Public: loadAvailableSigners
+    // MARK: - Public: loadSigners
     // -------------------------------------------------------------------------
 
-    /// Loads unique signers from all context rules of the connected smart account.
-    ///
-    /// Called once on screen entry to decide the single-signer vs. multi-signer path.
-    /// On any failure, returns an empty list so the screen falls back to single-signer mode.
-    ///
-    /// - Returns: List of `TransferSignerInfo` with signing capability flags, ordered by
-    ///   first appearance across all context rules.
-    public func loadAvailableSigners() async -> [TransferSignerInfo] {
-        return await MultiSignerRegistration.loadAvailableSigners(
+    /// Loads the signers of the connected smart account and the signers a
+    /// transfer of `tokenContract` must carry, from one read of the context
+    /// rules. The screen calls it on every Transfer tap and submits nothing
+    /// until it has loaded; a failure carries the message to display.
+    public func loadSigners(tokenContract: String) async -> SignerLoadResult {
+        // The SDK authorizes the transfer as a call to the token contract.
+        await SignerRequirements.load(
             demoState: demoState,
             activityLog: activityLog,
             contextRuleManager: contextRuleManager,
-            failureLogPrefix: "Could not load signers from context rules"
+            context: .callContract(contractAddress: tokenContract),
+            ledgerSource: ledgerSource
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: - Public: authorizeAndTransfer
+    // -------------------------------------------------------------------------
+
+    /// The submit entry point of the transfer screen: loads the signers with
+    /// ``loadSigners(tokenContract:)`` and waits for them, lets `pick` choose
+    /// the signers when the transfer needs more than the connected passkey,
+    /// then transfers. Submits nothing while the load is pending, after it
+    /// failed, or after the picker was dismissed.
+    ///
+    /// - Parameter pick: Shows the signer picker for the load and returns the
+    ///   chosen signers, or `nil` when the user dismissed it.
+    /// - Throws: The errors of ``transfer(tokenContract:recipient:amount:tokenLabel:)``
+    ///   and ``multiSignerTransfer(tokenContract:recipient:amount:tokenLabel:chosenSigners:delegatedSecrets:ed25519Secrets:)``.
+    public func authorizeAndTransfer(
+        tokenContract: String,
+        recipient: String,
+        amount: String,
+        tokenLabel: String,
+        pick: (SignerLoad) async -> PickedSigners?
+    ) async throws -> AuthorizedSubmission<TransferResult> {
+        let authorization = await SignerRequirements.authorize(
+            load: { await loadSigners(tokenContract: tokenContract) },
+            needsPicker: SignerRequirements.needsPicker,
+            pick: pick
+        )
+        guard case .submitted(let authorized) = authorization else {
+            return authorization.withoutSubmission()
+        }
+        let picked = authorized.picked
+        if picked.chosen.isEmpty || isSinglePasskeyTransfer(picked.chosen) {
+            return .submitted(try await transfer(
+                tokenContract: tokenContract, recipient: recipient, amount: amount, tokenLabel: tokenLabel
+            ))
+        }
+        return .submitted(try await multiSignerTransfer(
+            tokenContract: tokenContract,
+            recipient: recipient,
+            amount: amount,
+            tokenLabel: tokenLabel,
+            chosenSigners: picked.chosen,
+            delegatedSecrets: picked.delegatedSecrets,
+            ed25519Secrets: picked.ed25519Secrets
+        ))
     }
 
     // -------------------------------------------------------------------------

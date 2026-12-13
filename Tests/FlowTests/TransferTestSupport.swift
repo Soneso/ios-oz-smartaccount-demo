@@ -193,7 +193,8 @@ enum TransferFixtures {
         ctxOps: MockContextRuleManager = MockContextRuleManager(),
         mainFlow: MockMainScreenFlow = MockMainScreenFlow(),
         state: DemoState? = nil,
-        log: ActivityLogState? = nil
+        log: ActivityLogState? = nil,
+        ledgerSource: (any LatestLedgerSource)? = nil
     ) -> MadeFlow {
         let st = state ?? connectedState()
         let lg = log ?? ActivityLogState()
@@ -204,7 +205,8 @@ enum TransferFixtures {
             transactionOperations: txOps,
             multiSignerManager: multiOps,
             contextRuleManager: ctxOps,
-            mainScreenFlow: mainFlow
+            mainScreenFlow: mainFlow,
+            ledgerSource: ledgerSource
         )
         return MadeFlow(flow: flow, state: st, log: lg, signers: seam.manager, adapter: seam.adapter)
     }

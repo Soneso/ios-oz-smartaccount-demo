@@ -12,44 +12,57 @@ import SwiftUI
 extension ContextRuleBuilderCore {
 
     @ViewBuilder
-    internal var signerPickerSheet: some View {
+    internal func signerPickerSheet(_ request: SignerPickerRequest) -> some View {
         SignerPickerSheet(
-            availableSigners: createAvailableSigners,
+            availableSigners: request.load.signers,
             connectedCredentialId: demoState.credentialId,
             walletConnector: demoState.walletConnector,
             ed25519Available: demoState.isEd25519Available,
+            requirement: request.load.requirement,
+            storedCredentialIds: request.load.storedCredentialIds,
             description: "Choose which signers co-authorize creating this context rule. " +
                          "Enter a secret key or connect a wallet to enable signing for a Stellar account signer.",
             confirmLabel: "Confirm Create",
-            onCancel: { showCreateSignerPicker = false },
+            onCancel: { createPicker.finish(request.id, with: nil) },
             onConfirm: { chosenSigners, delegatedSecrets, ed25519Secrets in
-                showCreateSignerPicker = false
-                let collapsed = MultiSignerRegistration.collapseForSinglePasskey(
-                    chosenSigners: chosenSigners,
+                createPicker.finish(request.id, with: PickedSigners(
+                    chosen: chosenSigners,
                     delegatedSecrets: delegatedSecrets,
-                    ed25519Secrets: ed25519Secrets,
-                    connectedCredentialId: demoState.credentialId
-                )
-                Task {
-                    await performSubmit(
-                        selectedSigners: collapsed.chosen,
-                        delegatedSecrets: collapsed.delegatedSecrets,
-                        ed25519Secrets: collapsed.ed25519Secrets
-                    )
-                }
+                    ed25519Secrets: ed25519Secrets
+                ))
             }
         )
     }
 
-    /// Returns `true` when the loaded available-signers list contains exactly
-    /// one entry and that entry is the connected wallet's own passkey. In that
-    /// case the multi-signer picker is skipped and the submission goes through
-    /// the single-passkey fast-path.
-    internal func isSinglePasskeyTransfer(signersFor list: [TransferSignerInfo]) -> Bool {
-        guard list.count == 1 else { return false }
-        guard let credId = SmartAccountBuilders.getCredentialIdStringFromSigner(
-            signer: list[0].signer
-        ) else { return false }
-        return credId == demoState.credentialId
+    /// Shows the create or the edit signer picker for `load` and returns the
+    /// chosen signers, or `nil` when the user dismissed it.
+    @MainActor
+    internal func presentSignerPicker(_ load: SignerLoad, editing: Bool) async -> PickedSigners? {
+        await (editing ? editPicker : createPicker).present(load)
+    }
+
+    /// Lets the user choose the signers again when a step of the edit changed
+    /// the requirement of the authorizing rule. The new secrets are registered
+    /// inside the edit's registration scope, which clears them when it ends.
+    @MainActor
+    internal func editReauthorization(flow: ContextRuleFlow, requirement: SignerRequirement?) -> EditReauthorization {
+        EditReauthorization(requirement: requirement) { load in
+            guard let picked = await presentSignerPicker(load, editing: true) else { return nil }
+            let collapsed = MultiSignerRegistration.collapseForSinglePasskey(
+                chosenSigners: picked.chosen,
+                delegatedSecrets: picked.delegatedSecrets,
+                ed25519Secrets: picked.ed25519Secrets,
+                connectedCredentialId: demoState.credentialId
+            )
+            try await MultiSignerRegistration.registerDelegatedKeypairs(
+                collapsed.delegatedSecrets,
+                manager: flow.demoState.externalSigners
+            )
+            try await MultiSignerRegistration.registerEd25519Keypairs(
+                collapsed.ed25519Secrets,
+                manager: flow.demoState.externalSigners
+            )
+            return collapsed.chosen.isEmpty ? [] : try await flow.buildSelectedSigners(collapsed.chosen)
+        }
     }
 }

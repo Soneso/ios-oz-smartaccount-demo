@@ -29,7 +29,6 @@ extension ContextRuleFlow {
         case rejected(ModifyPolicyOutcome)
     }
 
-    // swiftlint:disable function_parameter_count
     /// Drives the threshold-only modification fast-path: validates the staged
     /// inputs against the freshly-fetched on-chain rule and submits a single
     /// `set_threshold` call (1 op).
@@ -38,7 +37,6 @@ extension ContextRuleFlow {
         ruleId: UInt32,
         entry: EditPolicyEntry,
         step: String,
-        selectedSigners: [OZSelectedSigner],
         onProgress: @MainActor @Sendable (String) -> Void
     ) async -> ModifyPolicyOutcome {
         onProgress("\(step) (set_threshold)...")
@@ -53,28 +51,25 @@ extension ContextRuleFlow {
             return await executeSetThreshold(
                 entry: entry,
                 step: step,
-                preflight: preflight,
-                selectedSigners: selectedSigners
+                preflight: preflight
             )
         case .rejected(let outcome):
             return outcome
         }
     }
-    // swiftlint:enable function_parameter_count
 
     private func executeSetThreshold(
         entry: EditPolicyEntry,
         step: String,
-        preflight: ThresholdPreflight,
-        selectedSigners: [OZSelectedSigner]
+        preflight: ThresholdPreflight
     ) async -> ModifyPolicyOutcome {
         let targetArgs: [SCValXDR] = [
             .u32(preflight.newThreshold),
             preflight.freshRule,
             preflight.smartAccountScVal
         ]
-        let outcome = await runStep(step: step) {
-            if selectedSigners.isEmpty {
+        let outcome = await runStep(step: step) { signers in
+            if signers.isEmpty {
                 return try await preflight.executor.executeAndSubmit(
                     target: entry.address,
                     targetFn: "set_threshold",
@@ -85,7 +80,7 @@ extension ContextRuleFlow {
                 target: entry.address,
                 targetFn: "set_threshold",
                 targetArgs: targetArgs,
-                selectedSigners: selectedSigners
+                selectedSigners: signers
             )
         }
         switch outcome {

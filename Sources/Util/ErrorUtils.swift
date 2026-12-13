@@ -79,6 +79,12 @@ public func actionableMessage(for error: Error) -> String {
        [.indexerTargetIncomplete, .indexerReducerErrors, .indexerMalformed].contains(reason) {
         return "\(provenance.message). A later attempt can pass this check, so try again later."
     }
+    // The contract reports UnvalidatedContext as a bare error code.
+    if let simulation = error as? SmartAccountTransactionException.SimulationFailed,
+       OZContractErrorCodes.decodeFromSimulationFailure(simulation)?.code == OZContractErrorCodes.unvalidatedContext {
+        return "The account did not accept the signatures. A rule without policies needs a signature " +
+            "from each of its signers, and a rule with policies needs the signatures its policies require."
+    }
     // SDK-typed smart-account errors carry a curated `message` field
     // identifying the specific failure (contract error code, simulation
     // failure, signature gating, etc.). Surface it directly so the UI shows

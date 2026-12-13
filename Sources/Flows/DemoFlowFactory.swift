@@ -42,7 +42,8 @@ public enum DemoFlowFactory {
         return ContextRuleFlow(
             demoState: demoState,
             activityLog: activityLog,
-            contextRuleManager: manager
+            contextRuleManager: manager,
+            ledgerSource: makeLedgerSource(demoState: demoState)
         )
     }
 
@@ -134,6 +135,16 @@ public enum DemoFlowFactory {
             contractCallProvider: { @MainActor in
                 demoState.kit.map { ContractCallOperationsAdapter($0.transactionOperations) }
             },
+            // The SDK authorizes the approved call as a call to its target contract.
+            loadSigners: { @MainActor target in
+                await SignerRequirements.load(
+                    demoState: demoState,
+                    activityLog: activityLog,
+                    contextRuleManager: demoState.kit.map { ContextRuleManagerAdapter($0.contextRuleManager) },
+                    context: .callContract(contractAddress: target),
+                    ledgerSource: makeLedgerSource(demoState: demoState)
+                )
+            },
             // The agent flow scopes the delegation to the demo token, so decoded
             // consent amounts are formatted at the demo token's configured scale.
             tokenDecimals: Int(DemoConfig.demoTokenDecimals)
@@ -192,7 +203,8 @@ public enum DemoFlowFactory {
             contractCallOperations: contractOps,
             multiSignerOperations: multiOps,
             contextRuleManager: ctxManager,
-            allowanceFetcher: allowanceFetcher
+            allowanceFetcher: allowanceFetcher,
+            ledgerSource: makeLedgerSource(demoState: demoState)
         )
     }
 
@@ -226,7 +238,8 @@ public enum DemoFlowFactory {
             transactionOperations: txOps,
             multiSignerManager: multiOps,
             contextRuleManager: ctxManager,
-            mainScreenFlow: mainFlow
+            mainScreenFlow: mainFlow,
+            ledgerSource: makeLedgerSource(demoState: demoState)
         )
     }
 

@@ -406,50 +406,6 @@ public enum MultiSignerRegistration {
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Public: loadAvailableSigners
-    // -------------------------------------------------------------------------
-
-    /// Loads the union of unique signers across every context rule of the
-    /// connected smart account, annotating each with its current `canSign`
-    /// availability (see ``SignerAvailability``).
-    ///
-    /// Returns an empty list when the wallet is not connected, the manager is
-    /// `nil`, or any call to `manager.listContextRules()` throws — in which
-    /// case the call-site renders the picker as if no signers were available.
-    /// The provided activity log records the failure with a sanitised message
-    /// so the user sees a single, actionable line.
-    ///
-    /// - Parameters:
-    ///   - demoState: Shared demo state; the union is empty unless
-    ///     ``DemoState/isConnected`` is true.
-    ///   - activityLog: Activity log used to record any fetch failure.
-    ///   - contextRuleManager: Source of on-chain context rules. `nil` causes
-    ///     an empty list to be returned without logging.
-    ///   - failureLogPrefix: Prefix attached to the sanitised error reason in
-    ///     the activity log. Defaults to `"Could not load signers"`.
-    /// - Returns: ``TransferSignerInfo`` list ordered by first appearance.
-    public static func loadAvailableSigners(
-        demoState: DemoState,
-        activityLog: ActivityLogState,
-        contextRuleManager: (any ContextRuleManagerType)?,
-        failureLogPrefix: String = "Could not load signers"
-    ) async -> [TransferSignerInfo] {
-        guard demoState.isConnected, let manager = contextRuleManager else { return [] }
-        do {
-            let rules = try await manager.listContextRules()
-            return await SignerAvailability.extractSigners(
-                rules: rules,
-                connectedCredentialId: demoState.credentialId,
-                manager: demoState.externalSigners
-            )
-        } catch {
-            let detail = ActivityLogState.redact(actionableMessage(for: error))
-            activityLog.info("\(failureLogPrefix): \(detail)")
-            return []
-        }
-    }
-
-    // -------------------------------------------------------------------------
     // MARK: - Public: isSinglePasskey
     // -------------------------------------------------------------------------
 

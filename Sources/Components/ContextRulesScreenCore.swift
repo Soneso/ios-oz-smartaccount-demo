@@ -51,11 +51,9 @@ public struct ContextRulesScreenCore: View {
     @State private var errorMessage: String?
     @State private var expandedRuleId: UInt32?
 
-    /// Active remove-rule ceremony state. Non-nil presents the signer picker
-    /// sheet via `.sheet(item:)`; the rule and loaded signer list travel as
-    /// one payload so the sheet content reads them from its closure parameter
-    /// instead of through `self.@State`.
-    @State private var activeRemoval: RemovalContext?
+    /// The signer picker of a removal; it keeps the removal suspended while
+    /// it is open.
+    @StateObject private var picker = SignerPickerPresenter()
 
     /// Identifier of the rule currently being removed, or `nil` when no
     /// removal is in flight. Drives the per-row spinner on the matching
@@ -66,20 +64,6 @@ public struct ContextRulesScreenCore: View {
     /// Anchor identity of the error section row, used to scroll a removal
     /// failure into the visible area.
     private static let errorAnchor = "context-rules-error"
-
-    // -------------------------------------------------------------------------
-    // MARK: - RemovalContext
-    // -------------------------------------------------------------------------
-
-    /// Payload presented by `.sheet(item:)` when the remove-rule ceremony
-    /// needs a multi-signer authorization. Carries the rule under removal
-    /// and the available signers in one value so the sheet does not need to
-    /// read screen-level `@State`.
-    fileprivate struct RemovalContext: Identifiable {
-        let rule: ParsedContextRuleInfo
-        let signers: [TransferSignerInfo]
-        var id: UInt32 { rule.id }
-    }
 
     // -------------------------------------------------------------------------
     // MARK: - Platform callbacks
@@ -127,9 +111,7 @@ public struct ContextRulesScreenCore: View {
         ScrollViewReader { proxy in
             listContainer
                 .task { await loadRules() }
-                .sheet(item: $activeRemoval) { ctx in
-                    signerPickerSheet(for: ctx)
-                }
+                .signerPicker(picker) { request in signerPickerSheet(request) }
                 .onChange(of: errorMessage) { _, message in
                     guard message != nil else { return }
                     // The error section renders above the rule list; a removal
@@ -394,32 +376,24 @@ public struct ContextRulesScreenCore: View {
     // -------------------------------------------------------------------------
 
     @ViewBuilder
-    private func signerPickerSheet(for ctx: RemovalContext) -> some View {
+    private func signerPickerSheet(_ request: SignerPickerRequest) -> some View {
         SignerPickerSheet(
-            availableSigners: ctx.signers,
+            availableSigners: request.load.signers,
             connectedCredentialId: demoState.credentialId,
             walletConnector: demoState.walletConnector,
             ed25519Available: demoState.isEd25519Available,
+            requirement: request.load.requirement,
+            storedCredentialIds: request.load.storedCredentialIds,
             description: "Choose which signers co-authorize removing this context rule. " +
                          "Enter a secret key or connect a wallet to enable signing for a Stellar account signer.",
             confirmLabel: "Confirm Remove",
-            onCancel: { activeRemoval = nil },
+            onCancel: { picker.finish(request.id, with: nil) },
             onConfirm: { chosenSigners, delegatedSecrets, ed25519Secrets in
-                activeRemoval = nil
-                let collapsed = MultiSignerRegistration.collapseForSinglePasskey(
-                    chosenSigners: chosenSigners,
+                picker.finish(request.id, with: PickedSigners(
+                    chosen: chosenSigners,
                     delegatedSecrets: delegatedSecrets,
-                    ed25519Secrets: ed25519Secrets,
-                    connectedCredentialId: demoState.credentialId
-                )
-                Task {
-                    await performRemoval(
-                        rule: ctx.rule,
-                        chosenSigners: collapsed.chosen,
-                        delegatedSecrets: collapsed.delegatedSecrets,
-                        ed25519Secrets: collapsed.ed25519Secrets
-                    )
-                }
+                    ed25519Secrets: ed25519Secrets
+                ))
             }
         )
     }
@@ -449,16 +423,30 @@ public struct ContextRulesScreenCore: View {
 
     private func initiateRemoval(of rule: ParsedContextRuleInfo) {
         if rules.count == 1 { return }
+        // The rule counts as being removed from the tap on, so every Remove
+        // button stays disabled while the signers load and the picker is open.
+        guard removingRuleId == nil else { return }
+        removingRuleId = rule.id
         Task {
+            defer { removingRuleId = nil }
             // Brief delay so the `.confirmationDialog` triggered by the
             // rule card's Remove button has time to fully dismiss before
             // the picker sheet is presented.
             try? await Task.sleep(for: .milliseconds(350))
-            let signers = await resolvedFlow().loadAvailableSigners()
-            if signers.count > 1 {
-                activeRemoval = RemovalContext(rule: rule, signers: signers)
-            } else {
-                await performRemoval(rule: rule, chosenSigners: [], delegatedSecrets: [:])
+            errorMessage = nil
+            // The flow loads the signers and the requirement from the rules as
+            // they are now and submits nothing until they have loaded.
+            let outcome = await resolvedFlow().authorizeRuleChange(pick: picker.present) { authorized in
+                let picked = authorized.picked
+                await performRemoval(
+                    rule: rule,
+                    chosenSigners: picked.chosen,
+                    delegatedSecrets: picked.delegatedSecrets,
+                    ed25519Secrets: picked.ed25519Secrets
+                )
+            }
+            if case .failed(let message) = outcome {
+                errorMessage = "\(message) Tap Remove to try again."
             }
         }
     }
@@ -480,10 +468,12 @@ public struct ContextRulesScreenCore: View {
                 delegatedSecrets: delegatedSecrets,
                 ed25519Secrets: ed25519Secrets
             )
-            activeRemoval = nil
             rules = try await resolvedFlow().listContextRules()
         } catch {
-            if isUserCancellation(error) {
+            if let named = namedPasskeyFailure(error, provider: demoState.webAuthnProvider) {
+                errorMessage = named
+                activityLog.error(named)
+            } else if isUserCancellation(error) {
                 activityLog.info("Passkey authentication cancelled")
             } else {
                 errorMessage = ActivityLogState.redact(actionableMessage(for: error))

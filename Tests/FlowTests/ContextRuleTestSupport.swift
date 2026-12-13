@@ -153,6 +153,19 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
     /// Recorded call ledger (in execution order). Tests assert against this.
     private(set) var editCalls: [EditCall] = []
 
+    /// The signers of each recorded edit call, in the order of `editCalls`
+    /// without the `getContextRuleRaw` reads.
+    private(set) var editSigners: [[OZSelectedSigner]] = []
+
+    /// Runs after each signed edit call is recorded, before it returns.
+    var afterEditCall: ((EditCall) -> Void)?
+
+    private func record(_ call: EditCall, _ signers: [OZSelectedSigner]) {
+        editCalls.append(call)
+        editSigners.append(signers)
+        afterEditCall?(call)
+    }
+
     private static func defaultEditSuccess(_ name: String) -> OZTransactionResult {
         OZTransactionResult(success: true, hash: "edit-\(name)-hash", error: nil)
     }
@@ -162,7 +175,7 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
         newName: String,
         selectedSigners: [OZSelectedSigner]
     ) async throws -> OZTransactionResult {
-        editCalls.append(.updateName(ruleId: ruleId, newName: newName))
+        record(.updateName(ruleId: ruleId, newName: newName), selectedSigners)
         if let error = updateNameError { throw error }
         return updateNameResult ?? Self.defaultEditSuccess("name")
     }
@@ -172,7 +185,7 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
         newValidUntil: UInt32?,
         selectedSigners: [OZSelectedSigner]
     ) async throws -> OZTransactionResult {
-        editCalls.append(.updateValidUntil(ruleId: ruleId, newValidUntil: newValidUntil))
+        record(.updateValidUntil(ruleId: ruleId, newValidUntil: newValidUntil), selectedSigners)
         if let error = updateValidUntilError { throw error }
         return updateValidUntilResult ?? Self.defaultEditSuccess("validUntil")
     }
@@ -182,7 +195,7 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
         address: String,
         selectedSigners: [OZSelectedSigner]
     ) async throws -> OZTransactionResult {
-        editCalls.append(.addDelegated(ruleId: ruleId, address: address))
+        record(.addDelegated(ruleId: ruleId, address: address), selectedSigners)
         if let error = addDelegatedError { throw error }
         return addDelegatedResult ?? Self.defaultEditSuccess("addDelegated")
     }
@@ -193,8 +206,9 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
         publicKey: Data,
         selectedSigners: [OZSelectedSigner]
     ) async throws -> OZTransactionResult {
-        editCalls.append(
-            .addEd25519(ruleId: ruleId, verifier: verifierAddress, pubKey: publicKey)
+        record(
+            .addEd25519(ruleId: ruleId, verifier: verifierAddress, pubKey: publicKey),
+            selectedSigners
         )
         if let error = addEd25519Error { throw error }
         return addEd25519Result ?? Self.defaultEditSuccess("addEd25519")
@@ -206,8 +220,9 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
         credentialId: Data,
         selectedSigners: [OZSelectedSigner]
     ) async throws -> OZTransactionResult {
-        editCalls.append(
-            .addPasskey(ruleId: ruleId, pubKey: publicKey, credentialId: credentialId)
+        record(
+            .addPasskey(ruleId: ruleId, pubKey: publicKey, credentialId: credentialId),
+            selectedSigners
         )
         if let error = addPasskeyError { throw error }
         return addPasskeyResult ?? Self.defaultEditSuccess("addPasskey")
@@ -218,7 +233,7 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
         signerId: UInt32,
         selectedSigners: [OZSelectedSigner]
     ) async throws -> OZTransactionResult {
-        editCalls.append(.removeSigner(ruleId: ruleId, signerId: signerId))
+        record(.removeSigner(ruleId: ruleId, signerId: signerId), selectedSigners)
         if let error = removeSignerError { throw error }
         return removeSignerResult ?? Self.defaultEditSuccess("removeSigner")
     }
@@ -229,7 +244,7 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
         threshold: UInt32,
         selectedSigners: [OZSelectedSigner]
     ) async throws -> OZTransactionResult {
-        editCalls.append(.addSimpleThreshold(ruleId: ruleId, address: policyAddress, threshold: threshold))
+        record(.addSimpleThreshold(ruleId: ruleId, address: policyAddress, threshold: threshold), selectedSigners)
         if let error = addPolicyError { throw error }
         return addPolicyResult ?? Self.defaultEditSuccess("addSimpleThreshold")
     }
@@ -241,7 +256,7 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
         threshold: UInt32,
         selectedSigners: [OZSelectedSigner]
     ) async throws -> OZTransactionResult {
-        editCalls.append(.addWeightedThreshold(ruleId: ruleId, address: policyAddress, threshold: threshold))
+        record(.addWeightedThreshold(ruleId: ruleId, address: policyAddress, threshold: threshold), selectedSigners)
         if let error = addPolicyError { throw error }
         return addPolicyResult ?? Self.defaultEditSuccess("addWeightedThreshold")
     }
@@ -254,7 +269,7 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
         periodLedgers: UInt32,
         selectedSigners: [OZSelectedSigner]
     ) async throws -> OZTransactionResult {
-        editCalls.append(.addSpendingLimit(ruleId: ruleId, address: policyAddress))
+        record(.addSpendingLimit(ruleId: ruleId, address: policyAddress), selectedSigners)
         if let error = addPolicyError { throw error }
         return addPolicyResult ?? Self.defaultEditSuccess("addSpendingLimit")
     }
@@ -264,7 +279,7 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
         policyId: UInt32,
         selectedSigners: [OZSelectedSigner]
     ) async throws -> OZTransactionResult {
-        editCalls.append(.removePolicy(ruleId: ruleId, policyId: policyId))
+        record(.removePolicy(ruleId: ruleId, policyId: policyId), selectedSigners)
         if let error = removePolicyError { throw error }
         return removePolicyResult ?? Self.defaultEditSuccess("removePolicy")
     }
@@ -450,7 +465,8 @@ enum ContextRuleFixtures {
         manager: MockContextRuleManagerFull = MockContextRuleManagerFull(),
         state: DemoState? = nil,
         log: ActivityLogState? = nil,
-        tokenDecimalsResolver: (any TokenDecimalsResolverType)? = nil
+        tokenDecimalsResolver: (any TokenDecimalsResolverType)? = nil,
+        ledgerSource: (any LatestLedgerSource)? = nil
     ) -> MadeContextRuleFlow {
         let st = state ?? connectedState()
         let lg = log ?? ActivityLogState()
@@ -459,6 +475,7 @@ enum ContextRuleFixtures {
             demoState: st,
             activityLog: lg,
             contextRuleManager: manager,
+            ledgerSource: ledgerSource,
             tokenDecimalsResolver: tokenDecimalsResolver
         )
         return MadeContextRuleFlow(

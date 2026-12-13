@@ -71,7 +71,7 @@ struct SmartAccountDemoMacApp: App {
             // fails register() / authenticate() with error 1004
             // ("No presentation anchor provided").
             provider.presentationContextProvider = MacWebAuthnPresentationAnchor()
-            demoState.setWebAuthnProvider(provider)
+            demoState.setWebAuthnProvider(RecordingWebAuthnProvider(provider))
         } catch {
             // Provider init failure is logged to the activity log. Passkey
             // ceremonies will fail at point-of-use with an actionable error.

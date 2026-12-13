@@ -72,6 +72,7 @@ struct ApprovalInboxFlowDecodeTests {
             activityLog: ActivityLogState(),
             demoState: InboxFixtures.connectedState(),
             contractCallProvider: { nil },
+            loadSigners: { _ in .loaded(.empty) },
             tokenDecimals: 2
         )
         #expect(twoDecimalFlow.decodeCall(request).amount == formatBaseUnitsAsDecimal(Int128(12_345_678), decimals: 2))
