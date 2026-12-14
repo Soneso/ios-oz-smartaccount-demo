@@ -28,9 +28,9 @@ public enum DemoFlowFactory {
 
     /// Creates a `ContextRuleFlow` wired for the listing screen.
     ///
-    /// Does not attach a smart-account executor, ledger source, or WebAuthn
-    /// provider — the listing screen only calls `listContextRules()` and
-    /// `removeContextRule()`.
+    /// Attaches the ledger source the signer requirement reads, and no
+    /// smart-account executor or WebAuthn provider: the listing screen only
+    /// calls `listContextRules()` and `removeContextRule()`.
     @MainActor
     public static func makeContextRuleListFlow(
         demoState: DemoState,

@@ -287,7 +287,7 @@ struct SignerPickerRequirementTests {
 // ============================================================================
 
 /// A provider whose authentication always fails with `error`.
-private final class FailingWebAuthnProvider: WebAuthnProvider, @unchecked Sendable {
+final class FailingWebAuthnProvider: WebAuthnProvider, @unchecked Sendable {
 
     let error: Error
 
@@ -307,13 +307,26 @@ private final class FailingWebAuthnProvider: WebAuthnProvider, @unchecked Sendab
     }
 }
 
+/// A provider that recorded a failed sign-in of one passkey, and the label
+/// failure messages give that passkey. Each named message consumes the record.
+func recordedPasskeyFailure() async -> (provider: RecordingWebAuthnProvider, label: String) {
+    let credentialId = Data(repeating: 7, count: 20)
+    let provider = RecordingWebAuthnProvider(
+        FailingWebAuthnProvider(error: WebAuthnException.AuthenticationFailed(message: "failed"))
+    )
+    _ = try? await provider.authenticate(
+        challenge: Data(), allowCredentials: [WebAuthnAllowCredential(id: credentialId)]
+    )
+    return (provider, truncateAddress(credentialId.base64URLEncodedString(), chars: 6))
+}
+
 @Suite("Signer failure messages")
 @MainActor
 struct SignerFailureMessageTests {
 
     @Test("A passkey that fails to sign is named")
     func failedPasskey_named() async throws {
-        let failure = WebAuthnException.Cancelled(message: "The user cancelled")
+        let failure = WebAuthnException.AuthenticationFailed(message: "No matching credential")
         let provider = RecordingWebAuthnProvider(FailingWebAuthnProvider(error: failure))
         let credentialId = Data(repeating: 7, count: 20)
 
@@ -324,8 +337,31 @@ struct SignerFailureMessageTests {
         }
 
         let label = truncateAddress(credentialId.base64URLEncodedString(), chars: 6)
-        #expect(namedPasskeyFailure(failure, provider: provider) == "Passkey \(label) did not sign: The user cancelled")
+        #expect(namedPasskeyFailure(failure, provider: provider) ==
+            "Passkey \(label) did not sign: No matching credential")
         #expect(namedPasskeyFailure(failure, provider: provider) == nil)
+    }
+
+    @Test("A cancelled prompt is a cancellation, not a passkey that failed to sign")
+    func cancellation_notNamed() async {
+        let recorded = await recordedPasskeyFailure()
+        let cancelled = WebAuthnException.Cancelled()
+        let failed = WebAuthnException.AuthenticationFailed(message: "No matching credential")
+
+        #expect(passkeyFailure(cancelled, provider: recorded.provider) == .cancelled)
+        #expect(passkeyFailure(failed, provider: recorded.provider) ==
+            .named("Passkey \(recorded.label) did not sign: No matching credential"))
+        #expect(passkeyFailure(MockTransferNetworkError(detail: "rpc down"), provider: recorded.provider) == nil)
+    }
+
+    @Test("A cancelled prompt leaves no record: a later failure before any prompt names no passkey")
+    func cancellation_notRecorded() async {
+        let provider = RecordingWebAuthnProvider(FailingWebAuthnProvider(error: WebAuthnException.Cancelled()))
+        _ = try? await provider.authenticate(
+            challenge: Data(), allowCredentials: [WebAuthnAllowCredential(id: Data(repeating: 7, count: 20))]
+        )
+
+        #expect(passkeyFailure(WebAuthnException.NotSupported(), provider: provider) == nil)
     }
 
     @Test("A failure that did not name one passkey is not named")

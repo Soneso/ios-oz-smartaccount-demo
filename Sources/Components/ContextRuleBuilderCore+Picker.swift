@@ -47,6 +47,8 @@ extension ContextRuleBuilderCore {
     @MainActor
     internal func editReauthorization(flow: ContextRuleFlow, requirement: SignerRequirement?) -> EditReauthorization {
         EditReauthorization(requirement: requirement) { load in
+            // The connected passkey alone signs without a choice.
+            guard SignerRequirements.needsPicker(load) else { return [] }
             guard let picked = await presentSignerPicker(load, editing: true) else { return nil }
             let collapsed = MultiSignerRegistration.collapseForSinglePasskey(
                 chosenSigners: picked.chosen,

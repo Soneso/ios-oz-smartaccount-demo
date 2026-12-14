@@ -94,4 +94,47 @@ struct ApprovalInboxRequirementTests {
         #expect(result.success)
         #expect(contractCall.callCount == 1)
     }
+
+    @Test("A cancelled prompt is reported as cancelled; a passkey that fails to sign is named")
+    func passkeyFailures_reported() async throws {
+        let request = request()
+        let coordination = MockCoordinationClient()
+        coordination.pending = [request]
+        let contractCall = MockContractCallOperations()
+        let state = InboxFixtures.connectedState()
+        let flow = InboxFixtures.makeFlow(coordination: coordination, contractCall: contractCall, state: state)
+
+        var recorded = await recordedPasskeyFailure()
+        state.setWebAuthnProvider(recorded.provider)
+        contractCall.error = WebAuthnException.Cancelled()
+        let cancelled = try await flow.approveRequest(request)
+        recorded = await recordedPasskeyFailure()
+        state.setWebAuthnProvider(recorded.provider)
+        contractCall.error = WebAuthnException.AuthenticationFailed(message: "No matching credential")
+        let failed = try await flow.approveRequest(request)
+
+        #expect(cancelled.error == "Passkey authentication cancelled")
+        #expect(failed.error == "Passkey \(recorded.label) did not sign: No matching credential")
+    }
+
+    private static func failedResult(code: Int) -> OZTransactionResult {
+        OZTransactionResult(success: false, hash: nil, error: "Transaction failed: Error(Contract, #\(code))")
+    }
+
+    @Test("An unsuccessful result with UnvalidatedContext (#3002) gets the plain message; another code keeps it")
+    func unvalidatedContextResult_plainMessage() async throws {
+        let request = request()
+        let coordination = MockCoordinationClient()
+        coordination.pending = [request]
+        let contractCall = MockContractCallOperations()
+        let flow = InboxFixtures.makeFlow(coordination: coordination, contractCall: contractCall)
+
+        contractCall.result = Self.failedResult(code: 3002)
+        let unvalidated = try await flow.approveRequest(request)
+        contractCall.result = Self.failedResult(code: 3000)
+        let other = try await flow.approveRequest(request)
+
+        #expect(unvalidated.error == "Approval failed: \(unvalidatedContextMessage)")
+        #expect(other.error == "Approval failed: Transaction failed: Error(Contract, #3000)")
+    }
 }

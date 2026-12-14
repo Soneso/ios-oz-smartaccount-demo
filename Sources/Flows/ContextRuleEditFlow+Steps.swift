@@ -161,15 +161,17 @@ extension ContextRuleFlow {
             activityLog.error("\(step) failed: \(message)")
             return .failed(EditStepFailure(step: step, error: message))
         } catch {
-            if let named = namedPasskeyFailure(error, provider: demoState.webAuthnProvider) {
-                activityLog.error("\(step) failed: \(named)")
-                return .failed(EditStepFailure(step: step, error: named))
-            }
-            if isUserCancellation(error) {
+            switch passkeyFailure(error, provider: demoState.webAuthnProvider) {
+            case .cancelled:
                 activityLog.info("Passkey authentication cancelled")
                 return .failed(
                     EditStepFailure(step: step, error: "Passkey authentication cancelled")
                 )
+            case .named(let named):
+                activityLog.error("\(step) failed: \(named)")
+                return .failed(EditStepFailure(step: step, error: named))
+            case nil:
+                break
             }
             let message = ActivityLogState.redact(actionableMessage(for: error))
             activityLog.error("\(step) failed: \(message)")

@@ -21,15 +21,21 @@ final class SuspendedLedgerSource: LatestLedgerSource, @unchecked Sendable {
 
     private let lock = NSLock()
     private var continuations: [CheckedContinuation<Void, Never>] = []
+    private var releaseAt: Int?
 
     /// True while a read waits.
-    var isWaiting: Bool { waitingCount > 0 }
-
-    /// The number of reads that wait.
-    var waitingCount: Int { lock.withLock { continuations.count } }
+    var isWaiting: Bool { lock.withLock { !continuations.isEmpty } }
 
     func latestLedgerSequence() async throws -> UInt32 {
-        await withCheckedContinuation { waiting in lock.withLock { continuations.append(waiting) } }
+        await withCheckedContinuation { waiting in
+            let ready: [CheckedContinuation<Void, Never>] = lock.withLock {
+                continuations.append(waiting)
+                guard let releaseAt, continuations.count >= releaseAt else { return [] }
+                defer { continuations = [] }
+                return continuations
+            }
+            ready.forEach { $0.resume() }
+        }
         return 100
     }
 
@@ -40,6 +46,11 @@ final class SuspendedLedgerSource: LatestLedgerSource, @unchecked Sendable {
             return continuations
         }
         waiting.forEach { $0.resume() }
+    }
+
+    /// Lets every read return as soon as `count` reads wait.
+    func release(whenWaiting count: Int) {
+        lock.withLock { releaseAt = count }
     }
 }
 

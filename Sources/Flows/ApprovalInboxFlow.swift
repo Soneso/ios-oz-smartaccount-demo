@@ -415,7 +415,6 @@ public final class ApprovalInboxFlow {
         }
 
         if let signerError = await connectedPasskeyOnlyError(target: request.target) {
-            activityLog.error(signerError)
             return ApprovalResult(success: false, error: signerError)
         }
 
@@ -454,9 +453,15 @@ public final class ApprovalInboxFlow {
         } catch let error as CancellationError {
             throw error
         } catch {
-            if isUserCancellation(error) {
+            switch passkeyFailure(error, provider: demoState.webAuthnProvider) {
+            case .cancelled:
                 activityLog.info("Passkey authentication cancelled")
                 return ApprovalResult(success: false, error: "Passkey authentication cancelled")
+            case .named(let named):
+                activityLog.error("Approval failed: \(named)")
+                return ApprovalResult(success: false, error: named)
+            case nil:
+                break
             }
             let message = ActivityLogState.redact(actionableMessage(for: error))
             activityLog.error("Approval failed: \(message)")
@@ -464,7 +469,7 @@ public final class ApprovalInboxFlow {
         }
 
         guard result.success else {
-            let message = "Approval failed: \(ActivityLogState.redact(result.error ?? "Unknown error"))"
+            let message = "Approval failed: \(transactionResultMessage(result.error))"
             activityLog.error(message)
             return ApprovalResult(success: false, error: message)
         }
@@ -491,7 +496,7 @@ public final class ApprovalInboxFlow {
     }
 
     /// Returns why the connected passkey alone cannot authorize a call to
-    /// `target`, or `nil` when it can.
+    /// `target`, or `nil` when it can. A failed load was logged by the load.
     ///
     /// The inbox submits with the connected passkey only. When the rule that
     /// authorizes the call has no policies, every one of its signers must
@@ -507,9 +512,11 @@ public final class ApprovalInboxFlow {
                 return !SmartAccountBuilders.signerMatchesCredentialId(signer: info.signer, credentialId: connected)
             }
             guard !others.isEmpty else { return nil }
-            return "Rule \"\(requirement.ruleName)\" has no policies, so this call also needs a signature from " +
-                "\(others.map(\.messageLabel).joined(separator: ", ")). " +
+            let message = "Rule \"\(requirement.ruleName)\" has no policies, so this call also needs a signature " +
+                "from \(others.map(\.messageLabel).joined(separator: ", ")). " +
                 "This demo approves inbox requests with the connected passkey only."
+            activityLog.error(message)
+            return message
         }
     }
 

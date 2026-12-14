@@ -56,6 +56,21 @@ private func isUserCancellationByMessage(_ message: String) -> Bool {
 // MARK: - Actionable Error Messages
 // ============================================================================
 
+/// The plain explanation of the contract's UnvalidatedContext error (#3002).
+let unvalidatedContextMessage = "The account did not accept the signatures. A rule without policies needs " +
+    "a signature from each of its signers, and a rule with policies needs the signatures its policies require."
+
+/// The displayable message of an unsuccessful transaction result: the plain
+/// explanation for UnvalidatedContext (#3002), otherwise the redacted SDK error.
+///
+/// - Parameter error: The error text of the result.
+func transactionResultMessage(_ error: String?) -> String {
+    if OZContractErrorCodes.decodeFromMessage(error)?.code == OZContractErrorCodes.unvalidatedContext {
+        return unvalidatedContextMessage
+    }
+    return ActivityLogState.redact(error ?? "Unknown error")
+}
+
 /// Converts an arbitrary thrown error to a human-readable string suitable for
 /// displaying in the activity log or an error banner.
 ///
@@ -82,8 +97,7 @@ public func actionableMessage(for error: Error) -> String {
     // The contract reports UnvalidatedContext as a bare error code.
     if let simulation = error as? SmartAccountTransactionException.SimulationFailed,
        OZContractErrorCodes.decodeFromSimulationFailure(simulation)?.code == OZContractErrorCodes.unvalidatedContext {
-        return "The account did not accept the signatures. A rule without policies needs a signature " +
-            "from each of its signers, and a rule with policies needs the signatures its policies require."
+        return unvalidatedContextMessage
     }
     // SDK-typed smart-account errors carry a curated `message` field
     // identifying the specific failure (contract error code, simulation

@@ -12,7 +12,8 @@ import stellarsdk
 
 /// Delegates to another `WebAuthnProvider` and remembers the credential id of
 /// the last failed authentication, so a failed multi-signer operation can
-/// name the passkey that did not sign.
+/// name the passkey that did not sign. A cancelled prompt is no failure to
+/// sign and is not remembered.
 public final class RecordingWebAuthnProvider: WebAuthnProvider, @unchecked Sendable {
 
     private let inner: WebAuthnProvider
@@ -47,7 +48,7 @@ public final class RecordingWebAuthnProvider: WebAuthnProvider, @unchecked Senda
         do {
             return try await inner.authenticate(challenge: challenge, allowCredentials: allowCredentials)
         } catch {
-            if let allowCredentials, allowCredentials.count == 1 {
+            if !isUserCancellation(error), let allowCredentials, allowCredentials.count == 1 {
                 setFailedCredentialId(allowCredentials[0].id)
             }
             throw error
@@ -62,6 +63,23 @@ public final class RecordingWebAuthnProvider: WebAuthnProvider, @unchecked Senda
 // ============================================================================
 // MARK: - Failure messages that name the passkey
 // ============================================================================
+
+/// How a failed passkey operation is reported.
+public enum PasskeyFailure: Equatable {
+
+    /// The user cancelled the passkey prompt; no passkey failed to sign.
+    case cancelled
+
+    /// A passkey failed to sign; the message names it.
+    case named(String)
+}
+
+/// Classifies `error` of a passkey operation: a user cancellation first, then
+/// a failure of one named passkey of `provider`; `nil` for any other error.
+public func passkeyFailure(_ error: Error, provider: WebAuthnProvider?) -> PasskeyFailure? {
+    if isUserCancellation(error) { return .cancelled }
+    return namedPasskeyFailure(error, provider: provider).map { .named($0) }
+}
 
 /// Returns a message that names the passkey whose authentication failed for
 /// `error`, or `nil` when `error` is not a WebAuthn failure or the failed

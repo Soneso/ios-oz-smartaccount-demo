@@ -190,16 +190,6 @@ extension ContextRuleBuilderCore {
         }
     }
 
-    private func isSinglePasskeyOperation(
-        originalSigners: [any SmartAccountSignerProtocol]
-    ) -> Bool {
-        guard originalSigners.count == 1 else { return false }
-        guard let credId = SmartAccountBuilders.getCredentialIdStringFromSigner(
-            signer: originalSigners[0]
-        ) else { return false }
-        return credId == demoState.credentialId
-    }
-
     internal func validateEditForm() -> [String: String] {
         var errors: [String: String] = [:]
         let trimmedName = ruleName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -362,9 +352,6 @@ extension ContextRuleBuilderCore {
         if chosenSigners.isEmpty {
             return []
         }
-        if isSinglePasskeyOperation(originalSigners: chosenSigners) {
-            return []
-        }
         do {
             return try await flow.buildSelectedSigners(chosenSigners)
         } catch {
@@ -408,13 +395,14 @@ extension ContextRuleBuilderCore {
     @MainActor
     private func handleEditSubmissionError(error: Error, totalOperations: Int) {
         let message: String
-        if let named = namedPasskeyFailure(error, provider: demoState.webAuthnProvider) {
-            message = named
-            activityLog.error("Edit failed: \(named)")
-        } else if isUserCancellation(error) {
+        switch passkeyFailure(error, provider: demoState.webAuthnProvider) {
+        case .cancelled:
             message = "Passkey authentication cancelled"
             activityLog.info("Edit cancelled by user")
-        } else {
+        case .named(let named):
+            message = named
+            activityLog.error("Edit failed: \(named)")
+        case nil:
             message = ActivityLogState.redact(actionableMessage(for: error))
             activityLog.error("Edit failed: \(message)")
         }

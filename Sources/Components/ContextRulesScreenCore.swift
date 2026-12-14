@@ -470,12 +470,13 @@ public struct ContextRulesScreenCore: View {
             )
             rules = try await resolvedFlow().listContextRules()
         } catch {
-            if let named = namedPasskeyFailure(error, provider: demoState.webAuthnProvider) {
+            switch passkeyFailure(error, provider: demoState.webAuthnProvider) {
+            case .cancelled:
+                activityLog.info("Passkey authentication cancelled")
+            case .named(let named):
                 errorMessage = named
                 activityLog.error(named)
-            } else if isUserCancellation(error) {
-                activityLog.info("Passkey authentication cancelled")
-            } else {
+            case nil:
                 errorMessage = ActivityLogState.redact(actionableMessage(for: error))
             }
         }

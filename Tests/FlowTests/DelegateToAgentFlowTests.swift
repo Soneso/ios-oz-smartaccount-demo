@@ -166,6 +166,35 @@ struct DelegateToAgentFlowDelegateTests {
         #expect(manager.addCallCount == 0)
     }
 
+    @Test("a cancelled prompt is reported as cancelled; a passkey that fails to sign is named")
+    @MainActor
+    func delegate_passkeyFailures_reported() async {
+        let manager = MockContextRuleManagerFull()
+        let made = ContextRuleFixtures.makeFlow(manager: manager)
+        let flow = DelegateToAgentFlow(contextRuleFlow: made.flow, activityLog: made.log)
+        let label = await recordedPasskeyFailure().label
+        func delegate(failingWith error: Error) async -> DelegationResult {
+            made.flow.demoState.setWebAuthnProvider(await recordedPasskeyFailure().provider)
+            manager.addError = error
+            return await flow.delegateToAgent(
+                agentPublicKey: DelegateFixtures.agentKeyHex,
+                tokenContract: DelegateFixtures.tokenContract,
+                amount: "100.0",
+                periodLedgers: 17_280,
+                validUntilOffsetLedgers: 0,
+                tokenDecimals: 7
+            )
+        }
+
+        let cancelled = await delegate(failingWith: WebAuthnException.Cancelled())
+        let failed = await delegate(
+            failingWith: WebAuthnException.AuthenticationFailed(message: "No matching credential")
+        )
+
+        #expect(cancelled.error == "Passkey authentication cancelled")
+        #expect(failed.error == "Passkey \(label) did not sign: No matching credential")
+    }
+
     @Test("a malformed agent key fails before any submission")
     @MainActor
     func delegate_malformedKey_failsBeforeSubmit() async {

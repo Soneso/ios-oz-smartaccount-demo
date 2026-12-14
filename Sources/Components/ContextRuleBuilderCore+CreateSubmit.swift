@@ -130,17 +130,18 @@ extension ContextRuleBuilderCore {
     }
 
     private func handleSubmissionError(_ error: Error) {
-        if let named = namedPasskeyFailure(error, provider: demoState.webAuthnProvider) {
-            submissionResult = ContextRuleResult(success: false, hash: nil, error: named)
-            activityLog.error("Transaction failed: \(named)")
-        } else if isUserCancellation(error) {
+        switch passkeyFailure(error, provider: demoState.webAuthnProvider) {
+        case .cancelled:
             submissionResult = ContextRuleResult(
                 success: false,
                 hash: nil,
                 error: "Passkey authentication cancelled"
             )
             activityLog.info("Passkey authentication cancelled")
-        } else {
+        case .named(let named):
+            submissionResult = ContextRuleResult(success: false, hash: nil, error: named)
+            activityLog.error("Transaction failed: \(named)")
+        case nil:
             let msg = ActivityLogState.redact(actionableMessage(for: error))
             submissionResult = ContextRuleResult(success: false, hash: nil, error: msg)
             activityLog.error("Transaction failed: \(msg)")

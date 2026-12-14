@@ -511,16 +511,17 @@ public struct TransferScreenCore<TokenPickerContent: View & Sendable>: View { //
 
     @MainActor
     private func handleTransferError(_ error: Error) {
-        if let named = namedPasskeyFailure(error, provider: demoState.webAuthnProvider) {
-            errorMessage = named
-            activityLog.error(named)
-            postAccessibilityAnnouncement(named)
-        } else if isUserCancellation(error) {
+        switch passkeyFailure(error, provider: demoState.webAuthnProvider) {
+        case .cancelled:
             let message = "Passkey authentication cancelled"
             errorMessage = message
             activityLog.info(message)
             postAccessibilityAnnouncement(message)
-        } else {
+        case .named(let named):
+            errorMessage = named
+            activityLog.error(named)
+            postAccessibilityAnnouncement(named)
+        case nil:
             let msg = ActivityLogState.redact(actionableMessage(for: error))
             let banner = "Transfer failed: \(msg)"
             errorMessage = banner

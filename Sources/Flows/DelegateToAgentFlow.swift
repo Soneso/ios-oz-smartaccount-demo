@@ -453,17 +453,19 @@ public final class DelegateToAgentFlow {
         )
     }
 
-    /// Logs a failed rule submission and returns its displayable result: the
-    /// passkey that failed to sign, a cancelled passkey prompt, or the
+    /// Logs a failed rule submission and returns its displayable result: a
+    /// cancelled passkey prompt, the passkey that failed to sign, or the
     /// sanitised error.
     private func submissionFailure(_ error: Error) -> DelegationResult {
-        if let named = namedPasskeyFailure(error, provider: contextRuleFlow.demoState.webAuthnProvider) {
-            activityLog.error("Delegation failed: \(named)")
-            return DelegationResult(success: false, error: named)
-        }
-        if isUserCancellation(error) {
+        switch passkeyFailure(error, provider: contextRuleFlow.demoState.webAuthnProvider) {
+        case .cancelled:
             activityLog.info("Passkey authentication cancelled")
             return DelegationResult(success: false, error: "Passkey authentication cancelled")
+        case .named(let named):
+            activityLog.error("Delegation failed: \(named)")
+            return DelegationResult(success: false, error: named)
+        case nil:
+            break
         }
         let message = ActivityLogState.redact(actionableMessage(for: error))
         activityLog.error("Delegation failed: \(message)")

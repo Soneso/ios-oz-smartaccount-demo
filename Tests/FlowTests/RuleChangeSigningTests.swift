@@ -57,15 +57,13 @@ struct RuleChangeSigningTests {
 
         let first = Task { await made.flow.authorizeRuleChange(pick: { _ in nil }, submit: { _ in 1 }) }
         #expect(await eventually { pending.isWaiting }, "the first change waits for the ledger read")
-        let secondTask = Task {
-            await made.flow.authorizeRuleChange(
-                pick: { _ in Issue.record("the refused change opened a picker"); return nil },
-                submit: { _ in 2 }
-            )
-        }
-        #expect(!(await eventually { pending.waitingCount == 2 }), "the second change read the ledger")
+        // A second change that reads the ledger lets both reads return, so it cannot hang.
+        pending.release(whenWaiting: 2)
+        let second = await made.flow.authorizeRuleChange(
+            pick: { _ in Issue.record("the refused change opened a picker"); return nil },
+            submit: { _ in 2 }
+        )
         pending.release()
-        let second = await secondTask.value
         let firstOutcome = await first.value
 
         guard case .inProgress = second, case .submitted(1) = firstOutcome else {
