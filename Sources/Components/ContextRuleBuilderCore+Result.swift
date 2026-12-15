@@ -55,7 +55,9 @@ extension ContextRuleBuilderCore {
                     .foregroundStyle(color)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Transaction hash, tap to copy")
+            .accessibilityLabel("Transaction hash: \(hash)")
+            .accessibilityHint("Double-tap to copy transaction hash")
+            .accessibilityAction(named: "Copy transaction hash") { copyHash(hash) }
             Text("Tap to copy")
                 .font(Typography.metadata)
                 .foregroundStyle(.tertiary)
