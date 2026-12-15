@@ -17,12 +17,14 @@ import AppKit
 /// A card row representing one pending credential inside the "Pending
 /// Deployments" section of the wallet connection screen.
 ///
-/// Displays the truncated credential ID (with optional nickname) and the
-/// truncated contract ID (or "Unknown" when nil). Provides two actions:
+/// Displays the truncated credential ID (with optional nickname), the
+/// truncated contract ID (or "Unknown" when nil) and, for an occupied
+/// credential, its status note. Provides two actions:
 /// - "Retry Deploy" (primary): calls `onRetry` and shows the deployment's
 ///   progress text, "Deploying..." until the first progress report. Hidden
-///   once the credential is the connected one, except while its own retry runs
-///   (see ``showsRetry(credentialId:isRetrying:connectedCredentialId:)``).
+///   for an occupied credential, and once the credential is the connected one
+///   except while its own retry runs
+///   (see ``showsRetry(credentialId:isOccupied:isRetrying:connectedCredentialId:)``).
 /// - "Delete" (outlined): calls `onDelete` after a confirmation dialog.
 ///
 /// While the parent signals `isAnyActionActive`, both buttons are disabled so
@@ -102,13 +104,35 @@ public struct PendingCredentialCard: View {
         self.onDelete = onDelete
     }
 
-    /// Whether a row offers "Retry Deploy": while its own retry runs, and
-    /// otherwise only when its credential is not the connected one.
+    /// Whether a row offers "Retry Deploy": never for an occupied credential,
+    /// while its own retry runs, and otherwise only when its credential is not
+    /// the connected one.
     ///
-    /// A retry can connect the credential before the action ends, so the
-    /// running row keeps its button; a connected credential needs no retry.
-    static func showsRetry(credentialId: String, isRetrying: Bool, connectedCredentialId: String?) -> Bool {
-        isRetrying || credentialId != connectedCredentialId
+    /// An occupied credential's address already holds a wallet that fails this
+    /// app's creation checks, so a deployment there cannot succeed. A retry can
+    /// connect the credential before the action ends, so the running row keeps
+    /// its button; a connected credential needs no retry.
+    static func showsRetry(
+        credentialId: String,
+        isOccupied: Bool,
+        isRetrying: Bool,
+        connectedCredentialId: String?
+    ) -> Bool {
+        !isOccupied && (isRetrying || credentialId != connectedCredentialId)
+    }
+
+    /// Label shown on an occupied credential's row.
+    static let occupiedLabel = "Address taken"
+
+    /// Sentence shown under ``occupiedLabel``.
+    static let occupiedDetail =
+        "A wallet already at this passkey's address fails this app's creation checks, " +
+        "so the passkey cannot be deployed there."
+
+    /// The status label and sentence of a row, or `nil` when the credential is
+    /// not occupied.
+    static func occupiedNote(for credential: PendingCredentialInfo) -> (label: String, detail: String)? {
+        credential.isOccupied ? (occupiedLabel, occupiedDetail) : nil
     }
 
     // -------------------------------------------------------------------------
@@ -151,6 +175,9 @@ public struct PendingCredentialCard: View {
         VStack(alignment: .leading, spacing: Self.rowSpacing) {
             credentialRow
             contractRow
+            if let note = Self.occupiedNote(for: credential) {
+                occupiedRow(note)
+            }
             buttonRow
             if let error = inlineError {
                 InlineErrorText(error)
@@ -198,6 +225,21 @@ public struct PendingCredentialCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel("Contract ID: \(contractIdDisplay)")
         }
+    }
+
+    private func occupiedRow(_ note: (label: String, detail: String)) -> some View {
+        VStack(alignment: .leading, spacing: Self.labelValueSpacing) {
+            Text(note.label)
+                .font(Typography.metadata)
+                .foregroundStyle(.secondary)
+
+            Text(note.detail)
+                .font(Typography.body)
+                .foregroundStyle(.secondary)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var buttonRow: some View {

@@ -178,12 +178,14 @@ struct StoredCredentialAsPendingInfoTests {
     private func makeCredential(
         credentialId: String,
         contractId: String?,
-        nickname: String?
+        nickname: String?,
+        deploymentStatus: OZCredentialDeploymentStatus = .pending
     ) -> OZStoredCredential {
         OZStoredCredential(
             credentialId: credentialId,
             publicKey: Data(repeating: 0x04, count: 65),
             contractId: contractId,
+            deploymentStatus: deploymentStatus,
             nickname: nickname
         )
     }
@@ -225,6 +227,19 @@ struct StoredCredentialAsPendingInfoTests {
         #expect(info.credentialId == "cred-abc")
         #expect(info.contractId == "CDUMMYCONTRACT23456789012345678901234567890ABCDEFGHI")
         #expect(info.nickname == "YubiKey")
+        #expect(!info.isOccupied)
+    }
+
+    @Test("PendingCredentialInfo marks only an occupied credential as occupied")
+    func initFromStoredCredentialCarriesOccupied() {
+        let occupied = PendingCredentialInfo(makeCredential(
+            credentialId: "cred-occ", contractId: nil, nickname: nil, deploymentStatus: .occupied
+        ))
+        let failed = PendingCredentialInfo(makeCredential(
+            credentialId: "cred-fail", contractId: nil, nickname: nil, deploymentStatus: .failed
+        ))
+        #expect(occupied.isOccupied)
+        #expect(!failed.isOccupied)
     }
 }
 

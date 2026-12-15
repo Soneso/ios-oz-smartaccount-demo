@@ -324,6 +324,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
                     isAnyActionActive: isAnyActionActive,
                     showsRetry: PendingCredentialCard.showsRetry(
                         credentialId: credential.credentialId,
+                        isOccupied: credential.isOccupied,
                         isRetrying: isRetrying,
                         connectedCredentialId: demoState.credentialId
                     ),

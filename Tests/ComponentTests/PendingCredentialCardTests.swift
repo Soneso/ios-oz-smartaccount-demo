@@ -264,11 +264,13 @@ struct PendingCardRetryVisibilityTests {
     func showsRetryForOtherCredential() {
         #expect(PendingCredentialCard.showsRetry(
             credentialId: WalletConnectionFixtures.credentialId,
+            isOccupied: false,
             isRetrying: false,
             connectedCredentialId: WalletConnectionFixtures.credentialId2
         ))
         #expect(PendingCredentialCard.showsRetry(
             credentialId: WalletConnectionFixtures.credentialId,
+            isOccupied: false,
             isRetrying: false,
             connectedCredentialId: nil
         ))
@@ -278,14 +280,40 @@ struct PendingCardRetryVisibilityTests {
     func hidesRetryForConnectedCredential() {
         #expect(!PendingCredentialCard.showsRetry(
             credentialId: WalletConnectionFixtures.credentialId,
+            isOccupied: false,
             isRetrying: false,
             connectedCredentialId: WalletConnectionFixtures.credentialId
         ))
         #expect(PendingCredentialCard.showsRetry(
             credentialId: WalletConnectionFixtures.credentialId,
+            isOccupied: false,
             isRetrying: true,
             connectedCredentialId: WalletConnectionFixtures.credentialId
         ))
+    }
+
+    @Test("An occupied credential shows no Retry Deploy and carries the Address taken note")
+    func occupiedCredentialHidesRetryAndShowsNote() {
+        let occupied = PendingCredentialInfo(
+            credentialId: WalletConnectionFixtures.credentialId,
+            contractId: WalletConnectionFixtures.contractId,
+            nickname: nil,
+            isOccupied: true
+        )
+        #expect(!PendingCredentialCard.showsRetry(
+            credentialId: occupied.credentialId,
+            isOccupied: occupied.isOccupied,
+            isRetrying: false,
+            connectedCredentialId: nil
+        ))
+        #expect(!PendingCredentialCard.showsRetry(
+            credentialId: occupied.credentialId,
+            isOccupied: occupied.isOccupied,
+            isRetrying: true,
+            connectedCredentialId: WalletConnectionFixtures.credentialId2
+        ))
+        #expect(PendingCredentialCard.occupiedNote(for: occupied)?.label == "Address taken")
+        #expect(PendingCredentialCard.occupiedNote(for: WalletConnectionFixtures.makePendingCredential()) == nil)
     }
 }
 

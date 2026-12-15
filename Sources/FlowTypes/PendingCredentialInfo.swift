@@ -28,11 +28,16 @@ public struct PendingCredentialInfo: Sendable, Equatable, Hashable {
     /// Optional user-friendly nickname for this credential.
     public let nickname: String?
 
+    /// Whether the credential's status is `occupied`: a wallet already at the
+    /// passkey's address fails this app's creation checks.
+    public let isOccupied: Bool
+
     /// Initializes a `PendingCredentialInfo`.
-    public init(credentialId: String, contractId: String?, nickname: String?) {
+    public init(credentialId: String, contractId: String?, nickname: String?, isOccupied: Bool = false) {
         self.credentialId = credentialId
         self.contractId = contractId
         self.nickname = nickname
+        self.isOccupied = isOccupied
     }
 }
 
@@ -48,6 +53,7 @@ extension PendingCredentialInfo {
         self.credentialId = credential.credentialId
         self.contractId = credential.contractId
         self.nickname = credential.nickname
+        self.isOccupied = credential.deploymentStatus == .occupied
     }
 }
 
