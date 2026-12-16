@@ -316,6 +316,7 @@ public struct WalletCreationScreenCore: View { // swiftlint:disable:this type_bo
                 } onError: { error in
                     handleCreationError(error)
                 }
+                .disabled(demoState.isRestoringSession)
                 .accessibilityLabel("Create Wallet")
                 .accessibilityHint("Starts passkey registration and smart account deployment.")
                 .listRowInsets(EdgeInsets(
@@ -444,6 +445,7 @@ public struct WalletCreationScreenCore: View { // swiftlint:disable:this type_bo
         } onError: { error in
             handleCreationError(error)
         }
+        .disabled(demoState.isRestoringSession)
         .accessibilityLabel("Create Wallet")
         .accessibilityHint("Starts passkey registration and smart account deployment.")
         .keyboardShortcut(.defaultAction)

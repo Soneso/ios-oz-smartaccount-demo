@@ -146,6 +146,83 @@ struct SignerGatedSubmissionTests {
         #expect(txOps.callCount == 0)
     }
 
+    /// A transfer flow connected to its wallet without a passkey, whose rule
+    /// holds `signers`; both submission paths succeed.
+    private static func headlessTransfer(
+        signers: [TransferSignerInfo],
+        txOps: MockTransactionOperations,
+        multiOps: MockMultiSignerManager
+    ) -> MadeFlow {
+        let ctxOps = MockContextRuleManager()
+        ctxOps.result = signers.isEmpty ? [] : [RequirementFixtures.rule(id: 0, signers: signers)]
+        txOps.result = TransferFixtures.successResult()
+        multiOps.result = TransferFixtures.successResult()
+        let state = DemoState()
+        state.applyConnection(contractId: TransferFixtures.contractId, credentialId: nil)
+        return TransferFixtures.makeFlow(txOps: txOps, multiOps: multiOps, ctxOps: ctxOps, state: state)
+    }
+
+    private static func transfer(
+        _ flow: TransferFlow,
+        pick: (SignerLoad) async -> PickedSigners?
+    ) async throws -> AuthorizedSubmission<TransferResult> {
+        try await flow.authorizeAndTransfer(
+            tokenContract: RequirementFixtures.token,
+            recipient: TransferFixtures.recipientG,
+            amount: "1",
+            tokenLabel: "XLM",
+            pick: pick
+        )
+    }
+
+    @Test(
+        "Without a connected passkey the picker opens for one and for several signers; the choice signs",
+        arguments: [1, 2]
+    )
+    func headless_pickerForEverySigner(signerCount: Int) async throws {
+        let signers = Array([RequirementFixtures.connectedPasskey, RequirementFixtures.delegated].prefix(signerCount))
+        let txOps = MockTransactionOperations()
+        let multiOps = MockMultiSignerManager()
+        let made = Self.headlessTransfer(signers: signers, txOps: txOps, multiOps: multiOps)
+        let offered = Box<[String]>([])
+        let passkey = RequirementFixtures.connectedPasskey.signer
+
+        let outcome = try await Self.transfer(made.flow) { load in
+            offered.value = load.signers.map(\.signer.uniqueKey)
+            return PickedSigners(chosen: [passkey])
+        }
+
+        guard case .submitted = outcome else {
+            Issue.record("Expected a submitted transfer, got \(outcome)")
+            return
+        }
+        #expect(offered.value == signers.map(\.signer.uniqueKey))
+        #expect(txOps.callCount == 0)
+        #expect(multiOps.callCount == 1)
+    }
+
+    @Test("Without a connected passkey an empty signer list ends the transfer without submitting")
+    func headless_emptySigners() async throws {
+        let txOps = MockTransactionOperations()
+        let multiOps = MockMultiSignerManager()
+        let made = Self.headlessTransfer(signers: [], txOps: txOps, multiOps: multiOps)
+        let picks = Box(0)
+
+        let outcome = try await Self.transfer(made.flow) { _ in
+            picks.value += 1
+            return nil
+        }
+
+        guard case .needsPasskey(let message) = outcome else {
+            Issue.record("Expected needsPasskey, got \(outcome)")
+            return
+        }
+        #expect(message == "Transferring needs a connection with a passkey.")
+        #expect(picks.value == 0)
+        #expect(txOps.callCount == 0)
+        #expect(multiOps.callCount == 0)
+    }
+
     @Test("Approve: a failed load submits nothing and resolves no expiration")
     func approve_failedLoad() async throws {
         let made = ApproveFixtures.makeFlow(ledgerSource: Self.failingLedger())
@@ -199,7 +276,11 @@ struct SignerGatedSubmissionTests {
         let pending = SuspendedLedgerSource()
         let made = ContextRuleFixtures.makeFlow(manager: manager, ledgerSource: pending)
         let removal = Task {
-            try await made.flow.authorizeRuleChange(pick: { _ in nil }, submit: Self.removeRule(with: made.flow))
+            try await made.flow.authorizeRuleChange(
+                action: "Removing a rule",
+                pick: { _ in nil },
+                submit: Self.removeRule(with: made.flow)
+            )
         }
         await untilWaiting(pending)
         #expect(manager.removeCallCount == 0)
@@ -209,6 +290,7 @@ struct SignerGatedSubmissionTests {
 
         let failing = ContextRuleFixtures.makeFlow(manager: manager, ledgerSource: Self.failingLedger())
         let outcome = try await failing.flow.authorizeRuleChange(
+            action: "Removing a rule",
             pick: { _ in nil },
             submit: Self.removeRule(with: failing.flow)
         )

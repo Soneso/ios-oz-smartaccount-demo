@@ -55,11 +55,14 @@ struct RuleChangeSigningTests {
         let pending = SuspendedLedgerSource()
         let made = ContextRuleFixtures.makeFlow(manager: manager, ledgerSource: pending)
 
-        let first = Task { await made.flow.authorizeRuleChange(pick: { _ in nil }, submit: { _ in 1 }) }
+        let first = Task {
+            await made.flow.authorizeRuleChange(action: "Editing a rule", pick: { _ in nil }, submit: { _ in 1 })
+        }
         #expect(await eventually { pending.isWaiting }, "the first change waits for the ledger read")
         // A second change that reads the ledger lets both reads return, so it cannot hang.
         pending.release(whenWaiting: 2)
         let second = await made.flow.authorizeRuleChange(
+            action: "Editing a rule",
             pick: { _ in Issue.record("the refused change opened a picker"); return nil },
             submit: { _ in 2 }
         )
@@ -137,5 +140,48 @@ struct RuleChangeSigningTests {
         #expect(!result.success)
         #expect(result.failedStep == "Updating policy 1 of 1 (re-add)")
         #expect(manager.editCalls.count == 1)
+    }
+
+    @Test("Without a connected passkey, an empty signer list stops the edit before the next step")
+    func emptySignersWithoutPasskey_stops() async throws {
+        let headless = DemoState()
+        headless.applyConnection(contractId: ContextRuleFixtures.contractId, credentialId: nil)
+        let pair = EditFlowFixtures.makeFlow(state: headless)
+        let manager = pair.manager
+        let withPolicy = try Self.rule(withPolicy: true)
+        manager.listResult = [withPolicy]
+        // The removal step leaves the rule with its policy and without signers:
+        // the requirement stays nil, before and after.
+        let withoutSigners = RequirementFixtures.rule(id: 1, signers: [], policies: [try Self.spending.address])
+        manager.afterEditCall = { call in
+            if case .removePolicy = call { manager.listResult = [withoutSigners] }
+        }
+        let reselections = Box(0)
+        let diff = try Self.replacePolicyDiff()
+
+        let outcome = try await pair.flow.authorizeRuleChange(
+            action: "Editing a rule",
+            pick: { _ in PickedSigners(chosen: [RequirementFixtures.delegated.signer]) },
+            submit: { authorized in
+                try await pair.flow.submitContextRuleEdits(
+                    diff: diff,
+                    selectedSigners: Self.renewed,
+                    reauthorization: EditReauthorization(requirement: authorized.requirement) { _ in
+                        reselections.value += 1
+                        return Self.renewed
+                    }
+                ) { _ in }
+            }
+        )
+
+        guard case .submitted(let result) = outcome else {
+            Issue.record("Expected a submitted edit, got \(outcome)")
+            return
+        }
+        #expect(!result.success)
+        #expect(result.completedOperations == 1)
+        #expect(result.error == "Editing a rule needs a connection with a passkey.")
+        #expect(reselections.value == 0)
+        #expect(manager.editSigners == [Self.renewed])
     }
 }

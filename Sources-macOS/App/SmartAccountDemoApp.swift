@@ -27,7 +27,8 @@ import SwiftUI
 ///
 /// Menu-bar commands hosted in the scene's `commands { ... }` block:
 /// - File > New Wallet (Cmd+N) — replaces the standard "New" item and navigates
-///   the sidebar to the wallet-creation screen via `NavigationIntent`.
+///   the sidebar to the wallet-creation screen via `NavigationIntent`; disabled
+///   while the saved session is restored.
 ///
 /// State-object wiring:
 /// `DemoState`, `ActivityLogState`, `AppThemeState`, and `NavigationIntent` are
@@ -112,6 +113,7 @@ struct SmartAccountDemoMacApp: App {
                     navigationIntent.selectedRoute = .walletCreation
                 }
                 .keyboardShortcut("n", modifiers: .command)
+                .disabled(demoState.isRestoringSession)
             }
         }
 

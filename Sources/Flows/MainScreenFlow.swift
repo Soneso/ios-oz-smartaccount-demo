@@ -23,6 +23,10 @@ import stellarsdk
 /// main actor). All public methods are therefore `async` and must be awaited
 /// from a `Task` or `.task` modifier.
 ///
+/// App start:
+/// ``start()`` initialises the kit and restores the saved session once per app
+/// run; the root view of every window calls it, and a later call joins it.
+///
 /// Re-entrancy guard:
 /// `initializeKit()` uses a boolean flag to prevent a second concurrent call
 /// from constructing a duplicate kit instance. Any call that arrives while an
@@ -84,9 +88,8 @@ public final class MainScreenFlow {
 
     /// Creates a flow bound to the provided state, log, and optional token service.
     ///
-    /// The flow does not perform any SDK work at init time. Call
-    /// `initializeKit()` from the main screen's `.task` modifier to start kit
-    /// creation.
+    /// The flow does not perform any SDK work at init time. The root view calls
+    /// ``start()`` to create the kit.
     ///
     /// - Parameters:
     ///   - demoState: The shared observable demo state.
@@ -204,6 +207,39 @@ public final class MainScreenFlow {
     }
 
     // -------------------------------------------------------------------------
+    // MARK: - App start
+    // -------------------------------------------------------------------------
+
+    /// Initialises the kit, unless one exists, and restores the saved session
+    /// without a prompt; see ``WalletConnectionFlow/restoreSavedSession()``.
+    ///
+    /// Runs once per app run through ``DemoState/runStartOnce(_:)``: a call
+    /// while the start runs joins it, a later call returns at once.
+    /// ``DemoState/isRestoringSession`` clears when the start settled: after
+    /// the restore, or at once when no kit could be created.
+    public func start() async {
+        await demoState.runStartOnce {
+            await self.initializeKit()
+            await self.restoreSessionAtStart()
+        }
+    }
+
+    /// Restores the saved session once a kit exists; without a kit the start
+    /// ends here, so Create Wallet and Connect Wallet become usable.
+    private func restoreSessionAtStart() async {
+        guard let kit = demoState.kit else {
+            demoState.setRestoringSession(false)
+            return
+        }
+        await WalletConnectionFlow(
+            demoState: demoState,
+            activityLog: activityLog,
+            operations: ConnectionOperationsAdapter(kit),
+            mainScreenFlow: self
+        ).restoreSavedSession().value
+    }
+
+    // -------------------------------------------------------------------------
     // MARK: - Balance refresh
     // -------------------------------------------------------------------------
 
@@ -228,6 +264,10 @@ public final class MainScreenFlow {
     /// Each failed balance read is logged to the activity log at `.error` level
     /// and its stale label remains visible; an error here is not fatal to the
     /// session. A cancelled refresh ends silently.
+    ///
+    /// The refresh runs outside the connection lock, so a balance that arrives
+    /// after the connection changed (Disconnect, another wallet) is dropped and
+    /// the refresh ends.
     public func refreshBalances() async {
         // updateBalances throws only CancellationError, which ends this refresh.
         try? await updateBalances()
@@ -239,13 +279,17 @@ public final class MainScreenFlow {
     /// - Throws: `CancellationError` only; every other failure is logged.
     func updateBalances() async throws {
         guard let contractId = demoState.contractId else { return }
+        let generation = demoState.connectionGeneration
 
         activityLog.info("Refreshing balances…")
 
-        if let xlm = try await readLoggedBalance(contract: DemoConfig.nativeTokenContract, account: contractId) {
+        let xlm = try await readLoggedBalance(contract: DemoConfig.nativeTokenContract, account: contractId)
+        guard demoState.connectionGeneration == generation else { return }
+        if let xlm {
             demoState.setXlmBalance(formatBaseUnitsAsDecimal(xlm))
         }
         try await updateDemoTokenBalance()
+        guard demoState.connectionGeneration == generation else { return }
 
         activityLog.info("Balances refreshed.")
     }
@@ -253,13 +297,16 @@ public final class MainScreenFlow {
     /// Reads the DEMO token balance of the connected wallet into `DemoState`.
     ///
     /// Skipped when no wallet is connected or no DEMO token is known. A failed
-    /// read is logged and leaves the shown balance unchanged.
+    /// read is logged and leaves the shown balance unchanged; a balance that
+    /// arrives after the connection changed is dropped.
     ///
     /// - Throws: `CancellationError` only.
     func updateDemoTokenBalance() async throws {
         guard let contractId = demoState.contractId,
               let demoContractId = demoState.demoTokenContractId else { return }
-        if let demo = try await readLoggedBalance(contract: demoContractId, account: contractId) {
+        let generation = demoState.connectionGeneration
+        if let demo = try await readLoggedBalance(contract: demoContractId, account: contractId),
+           demoState.connectionGeneration == generation {
             demoState.setDemoTokenBalance(formatSmallestUnitsAsDecimal(demo))
         }
     }
@@ -293,8 +340,7 @@ public final class MainScreenFlow {
     /// Ends the kit session and mirrors the kit's connection.
     ///
     /// The kit instance, external signer manager and event subscription remain
-    /// alive so the next connect flow (Auto Connect, indexer, or address) can
-    /// run without re-initialising the SDK.
+    /// alive so the next connect can run without re-initialising the SDK.
     ///
     /// A teardown error is logged, and `DemoState` shows whatever connection the
     /// kit still reports, so the screen never claims a disconnect the kit did

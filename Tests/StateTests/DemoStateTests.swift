@@ -54,6 +54,11 @@ struct DemoStateTests {
     // MARK: - applyConnection
     // -------------------------------------------------------------------------
 
+    @Test("A new state holds Create Wallet and Connect Wallet until the start settled")
+    func newStateHoldsEntries() {
+        #expect(DemoState().isRestoringSession)
+    }
+
     @Test("Applying a connection stores the contract and the credential")
     func applyStoresBothIds() {
         let state = DemoState()

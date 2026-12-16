@@ -712,6 +712,8 @@ public struct ApproveScreenCore: View { // swiftlint:disable:this type_body_leng
                 break
             case .failed(let message):
                 errorMessage = "\(message) Tap Approve to try again."
+            case .needsPasskey(let message):
+                errorMessage = message
             }
         } catch {
             handleApproveError(error)

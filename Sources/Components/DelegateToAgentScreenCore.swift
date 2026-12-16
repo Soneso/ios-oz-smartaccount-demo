@@ -585,6 +585,8 @@ public struct DelegateToAgentScreenCore: View {
             break
         case .failed(let message):
             errorMessage = "\(message) Tap Delegate to Agent to try again."
+        case .needsPasskey(let message):
+            errorMessage = message
         }
     }
 

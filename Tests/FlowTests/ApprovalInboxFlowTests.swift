@@ -190,6 +190,42 @@ struct ApprovalInboxFlowApproveTests {
         #expect(coordination.approveCalls.isEmpty)
     }
 
+    @Test("Without a connected passkey approve refuses before any call; reject still posts")
+    @MainActor
+    func approve_withoutPasskey_refusesBeforeAnyCall() async throws {
+        let args = InboxFixtures.transferArgs(
+            from: InboxFixtures.smartAccount,
+            to: InboxFixtures.recipientG,
+            amount: "1500000000"
+        )
+        let request = InboxFixtures.request(targetFn: "transfer", args: args)
+        let coordination = MockCoordinationClient()
+        coordination.getError = MockNetworkConnectionError()
+        let contractCall = MockContractCallOperations()
+        let state = DemoState()
+        state.applyConnection(contractId: InboxFixtures.smartAccount, credentialId: nil)
+        let loads = Box(0)
+        let flow = InboxFixtures.makeFlow(
+            coordination: coordination,
+            contractCall: contractCall,
+            state: state
+        ) { _ in
+            loads.value += 1
+            return .loaded(.empty)
+        }
+
+        let result = try await flow.approveRequest(request)
+        let rejected = try await flow.rejectRequest(request, note: nil)
+
+        #expect(!result.success)
+        #expect(result.error == "Approving needs a connection with a passkey.")
+        #expect(loads.value == 0)
+        #expect(contractCall.callCount == 0)
+        #expect(coordination.approveCalls.isEmpty)
+        #expect(rejected.success)
+        #expect(coordination.rejectCalls.map(\.id) == [request.id])
+    }
+
     @Test("approve aborts when the escalation is no longer pending server-side")
     @MainActor
     func approve_staleRequest_aborts() async throws {

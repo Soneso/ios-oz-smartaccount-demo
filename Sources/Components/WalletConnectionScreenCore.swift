@@ -3,7 +3,6 @@
 //
 // Copyright (c) 2026 Soneso. All rights reserved.
 
-// swiftlint:disable file_length
 import SwiftUI
 
 // ============================================================================
@@ -18,11 +17,10 @@ import SwiftUI
 /// behaviour, and row inset styling — are delegated to the hosting shell via
 /// `onDismiss`.
 ///
-/// Layout (four grouped sections inside a native `Form`):
-/// - Section A: Auto Connect
-/// - Section B: Connect via Indexer
-/// - Section C: Connect with Address (live-validated C... input)
-/// - Section D: Pending Deployments (conditional; shown when list is non-empty)
+/// Layout (three grouped sections inside a native `Form`):
+/// - Connect with Passkey
+/// - Open Wallet by Address (live-validated C... input)
+/// - Pending Deployments (conditional; shown when list is non-empty)
 ///
 /// The `ContractPickerSheet` is presented modally when the SDK returns an
 /// `.ambiguous` result so the user can select the target contract without
@@ -43,7 +41,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
     // MARK: - Platform callbacks
     // -------------------------------------------------------------------------
 
-    /// Called when a successful connection has been established (sections A–C),
+    /// Called when a successful connection has been established,
     /// when a pending-credential retry succeeds, or when the platform-specific
     /// "go back / navigate to main" action is required.
     private let onDismiss: () -> Void
@@ -65,12 +63,11 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
     // MARK: - Inline errors (one per section)
     // -------------------------------------------------------------------------
 
-    @State private var autoError: String?
-    @State private var indexerError: String?
+    @State private var passkeyError: String?
     @State private var addressError: String?
 
     // -------------------------------------------------------------------------
-    // MARK: - Section C input
+    // MARK: - Address input
     // -------------------------------------------------------------------------
 
     @State private var contractAddressInput: String = ""
@@ -164,86 +161,46 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
 
     @ViewBuilder
     private var formSections: some View {
-        sectionA
-        sectionB
-        sectionC
+        passkeySection
+        addressSection
         if !pendingCredentials.isEmpty {
-            sectionD
+            pendingSection
         }
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Section A: Auto Connect
+    // MARK: - Connect with Passkey
     // -------------------------------------------------------------------------
 
-    private var sectionA: some View {
+    private var passkeySection: some View {
         Section {
-            Text(
-                "Restores the last connected session if available. " +
-                "If no session exists, triggers passkey authentication " +
-                "and resolves the contract address. Every connect, including restore, " +
-                "verifies deployment and accepted code."
-            )
-            .font(Typography.body)
-            .foregroundStyle(.secondary)
+            Text("Choose a passkey. Opens the wallet it created, or the wallet this device approved it for.")
+                .font(Typography.body)
+                .foregroundStyle(.secondary)
 
-            LoadingButton("Auto Connect", loadingLabel: "Connecting...") {
-                try await launchAutoConnect()
+            LoadingButton("Connect with Passkey", loadingLabel: "Connecting...") {
+                try await launchPasskeyConnect()
             } onError: { error in
-                handleConnectionError(error) { autoError = $0 }
+                handleConnectionError(error) { passkeyError = $0 }
             }
-            .disabled(buttonsDisabled(section: .auto))
-            .accessibilityHint(disabledHint(section: .auto))
+            .disabled(buttonsDisabled(section: .passkey))
+            .accessibilityHint(disabledHint(section: .passkey))
             #if os(iOS)
             .listRowInsets(Self.actionRowInsets)
             #endif
 
-            if let error = autoError {
+            if let error = passkeyError {
                 inlineErrorBanner(message: error)
             }
         } header: {
-            Text("Auto Connect")
+            Text("Connect with Passkey")
                 .font(Typography.sectionHeader)
                 .accessibilityAddTraits(.isHeader)
         }
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Section B: Connect via Indexer
-    // -------------------------------------------------------------------------
-
-    private var sectionB: some View {
-        Section {
-            Text(
-                "Authenticates with a passkey, then uses the indexer service " +
-                "to look up the smart account contract associated with that credential."
-            )
-            .font(Typography.body)
-            .foregroundStyle(.secondary)
-
-            LoadingButton("Connect via Indexer", loadingLabel: "Connecting...") {
-                try await launchIndexerConnect()
-            } onError: { error in
-                handleConnectionError(error) { indexerError = $0 }
-            }
-            .disabled(buttonsDisabled(section: .indexer))
-            .accessibilityHint(disabledHint(section: .indexer))
-            #if os(iOS)
-            .listRowInsets(Self.actionRowInsets)
-            #endif
-
-            if let error = indexerError {
-                inlineErrorBanner(message: error)
-            }
-        } header: {
-            Text("Connect via Indexer")
-                .font(Typography.sectionHeader)
-                .accessibilityAddTraits(.isHeader)
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // MARK: - Section C: Connect with Address
+    // MARK: - Open Wallet by Address
     // -------------------------------------------------------------------------
 
     /// Live validation message rendered under the C-address input as the user
@@ -257,12 +214,11 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
         return "Must be a valid Stellar contract address (C...)"
     }
 
-    private var sectionC: some View {
+    private var addressSection: some View {
         Section {
             Text(
-                "Connect to a smart account using a known contract address. " +
-                "Authenticates with a passkey that is registered as a signer on the contract. " +
-                "Use this to reconnect with a recovery signer."
+                "Opens a wallet by its address without a passkey. Nothing about the wallet is verified, " +
+                "and every action asks which signers sign."
             )
             .font(Typography.body)
             .foregroundStyle(.secondary)
@@ -278,8 +234,8 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
                 }
                 .disabled(isAnyActionActive)
 
-            LoadingButton("Connect", loadingLabel: "Connecting...") {
-                try await launchAddressConnect()
+            LoadingButton("Open Wallet by Address", loadingLabel: "Opening...") {
+                try await launchOpenByAddress()
             } onError: { error in
                 handleConnectionError(error) { addressError = $0 }
             }
@@ -295,7 +251,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
                 inlineErrorBanner(message: error)
             }
         } header: {
-            Text("Connect with Address")
+            Text("Open Wallet by Address")
                 .font(Typography.sectionHeader)
                 .accessibilityAddTraits(.isHeader)
         } footer: {
@@ -304,10 +260,10 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Section D: Pending Deployments
+    // MARK: - Pending Deployments
     // -------------------------------------------------------------------------
 
-    private var sectionD: some View {
+    private var pendingSection: some View {
         Section {
             Text(
                 "These credentials were registered but contract deployment " +
@@ -376,11 +332,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
             },
             onConnect: { chosen in
                 pickerState = nil
-                launchFinalize(
-                    credentialId: state.credentialId,
-                    contractAddress: chosen,
-                    originatingSection: state.originatingSection
-                )
+                launchFinalize(credentialId: state.credentialId, contractAddress: chosen)
             }
         )
         #if os(iOS)
@@ -395,53 +347,32 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
     // -------------------------------------------------------------------------
 
     @MainActor
-    private func launchAutoConnect() async throws {
+    private func launchPasskeyConnect() async throws {
         guard !isAnyActionActive else { return }
         clearErrors()
-        activeConnection = .auto
+        activeConnection = .passkey
         defer { activeConnection = nil }
-        let result = try await resolvedFlow().autoConnect()
-        handleResult(result, from: .auto, noResultError: "No wallet found for this passkey") { autoError = $0 }
+        let result = try await resolvedFlow().connectWithPasskey()
+        handleResult(result, noResultError: "No wallet found for this passkey") { passkeyError = $0 }
     }
 
     @MainActor
-    private func launchIndexerConnect() async throws {
-        guard !isAnyActionActive else { return }
-        clearErrors()
-        activeConnection = .indexer
-        defer { activeConnection = nil }
-        let result = try await resolvedFlow().connectViaIndexer()
-        handleResult(result, from: .indexer, noResultError: "No contract found for this credential") {
-            indexerError = $0
-        }
-    }
-
-    @MainActor
-    private func launchAddressConnect() async throws {
+    private func launchOpenByAddress() async throws {
         guard !isAnyActionActive else { return }
         clearErrors()
         activeConnection = .address
         defer { activeConnection = nil }
-        let result = try await resolvedFlow().connectWithAddress(
+        _ = try await resolvedFlow().openWalletByAddress(
             contractAddress: contractAddressInput.trimmingCharacters(in: .whitespacesAndNewlines)
         )
-        handleResult(
-            result,
-            from: .address,
-            noResultError: "Could not connect to the provided contract address"
-        ) { addressError = $0 }
+        onDismiss()
     }
 
     @MainActor
-    private func launchFinalize(
-        credentialId: String,
-        contractAddress: String,
-        originatingSection: ConnectionSection
-    ) {
+    private func launchFinalize(credentialId: String, contractAddress: String) {
         guard !isAnyActionActive else { return }
         clearErrors()
-        activeConnection = originatingSection
-        let setError = errorForSection(originatingSection)
+        activeConnection = .passkey
         Task {
             defer { activeConnection = nil }
             do {
@@ -449,13 +380,11 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
                     credentialId: credentialId,
                     contractAddress: contractAddress
                 )
-                handleResult(
-                    result,
-                    from: originatingSection,
-                    noResultError: "Could not connect to the selected wallet"
-                ) { setError($0) }
+                handleResult(result, noResultError: "Could not connect to the selected wallet") {
+                    passkeyError = $0
+                }
             } catch {
-                handleConnectionError(error) { setError($0) }
+                handleConnectionError(error) { passkeyError = $0 }
             }
         }
     }
@@ -519,7 +448,6 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
 
     private func handleResult(
         _ result: ConnectionResult?,
-        from section: ConnectionSection,
         noResultError: String,
         _ setError: (String) -> Void
     ) {
@@ -527,11 +455,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
         case .connected:
             onDismiss()
         case .ambiguous(let credentialId, let candidates):
-            pickerState = WalletConnectionPickerState(
-                credentialId: credentialId,
-                candidates: candidates,
-                originatingSection: section
-            )
+            pickerState = WalletConnectionPickerState(credentialId: credentialId, candidates: candidates)
         case nil:
             setError(noResultError)
         }
@@ -568,31 +492,23 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
     // -------------------------------------------------------------------------
 
     private func buttonsDisabled(section: ConnectionSection) -> Bool {
-        guard demoState.kit != nil else { return true }
+        guard demoState.kit != nil, !demoState.isRestoringSession else { return true }
         guard pendingAction == nil else { return true }
         return activeConnection.map { $0 != section } ?? false
     }
 
     private func clearErrors() {
-        autoError = nil
-        indexerError = nil
+        passkeyError = nil
         addressError = nil
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Error routing
+    // MARK: - Accessibility hints
     // -------------------------------------------------------------------------
-
-    private func errorForSection(_ section: ConnectionSection) -> (String) -> Void {
-        switch section {
-        case .auto:    return { autoError = $0 }
-        case .indexer: return { indexerError = $0 }
-        case .address: return { addressError = $0 }
-        }
-    }
 
     private func disabledHint(section: ConnectionSection) -> String {
         guard demoState.kit != nil else { return "Kit not initialized yet." }
+        guard !demoState.isRestoringSession else { return "Disabled while the saved session is restored." }
         guard buttonsDisabled(section: section) else { return "" }
         return "Disabled, another action in progress."
     }
@@ -669,13 +585,9 @@ enum PendingAction: Equatable {
 
 /// Drives the `ContractPickerSheet` presentation from `WalletConnectionScreenCore`.
 ///
-/// `Identifiable` so it can be used with `.sheet(item:)` directly. Carries the
-/// originating section so that spinner and inline errors are routed back to the
-/// correct card when the picker resolves.
+/// `Identifiable` so it can be used with `.sheet(item:)` directly.
 public struct WalletConnectionPickerState: Identifiable {
     public let id: UUID = UUID()
     let credentialId: String
     let candidates: [String]
-    /// The section that produced the `.ambiguous` result.
-    let originatingSection: ConnectionSection
 }

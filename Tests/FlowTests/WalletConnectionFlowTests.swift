@@ -13,21 +13,95 @@ import stellarsdk
 import Testing
 
 // ============================================================================
-// MARK: - Path A: Auto Connect
+// MARK: - Restore at app start
 // ============================================================================
 
-@Suite("WalletConnectionFlow: Path A — Auto Connect")
-struct WalletConnectionAutoConnectTests {
+@Suite("WalletConnectionFlow: Restore at app start")
+struct WalletConnectionRestoreTests {
 
-    @Test("Auto-connect with session: DemoState mirrors the kit, balances refreshed, no picker")
+    @Test("A saved session is restored without a prompt and shown with its balances")
     @MainActor
-    func autoConnectSessionRestored() async throws {
+    func restoreConnects() async {
         let ops = MockConnectionOperations()
         ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult(restoredFromSession: true)
         ops.connectionAfterConnect = WalletConnectionFixtures.connection()
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
-        let result = try await deps.flow.autoConnect()
+        await deps.flow.restoreSavedSession().value
+
+        #expect(ops.lastConnectOptions == WalletConnectOptions())
+        #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
+        #expect(deps.state.credentialId == WalletConnectionFixtures.credentialId)
+        #expect(deps.state.xlmBalance == "100.0")
+        #expect(deps.log.entries.contains { $0.level == .success && $0.message == "Restored from saved session." })
+        #expect(!deps.state.isRestoringSession)
+    }
+
+    @Test("Without a saved session the app stays disconnected and logs nothing")
+    @MainActor
+    func restoreWithoutSession() async {
+        let ops = MockConnectionOperations()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+
+        await deps.flow.restoreSavedSession().value
+
+        #expect(ops.lastConnectOptions?.prompt == false)
+        WalletConnectionFixtures.expectDisconnected(deps.state)
+        #expect(deps.log.entries.isEmpty)
+    }
+
+    @Test("A failed restore logs one line with the reason and stays disconnected")
+    @MainActor
+    func restoreErrorLogged() async {
+        let ops = MockConnectionOperations()
+        ops.connectWalletError = MockNetworkConnectionError()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+
+        await deps.flow.restoreSavedSession().value
+
+        WalletConnectionFixtures.expectDisconnected(deps.state)
+        #expect(deps.log.entries.map(\.message) == [
+            "Session restore failed: Network unreachable: connection timed out."
+        ])
+        #expect(deps.log.entries.first?.level == .error)
+        #expect(!deps.state.isRestoringSession)
+    }
+
+    @Test("Create Wallet and Connect Wallet are disabled from the start of the restore until it ends")
+    @MainActor
+    func restoringFlag() async {
+        let ops = MockConnectionOperations()
+        let suspension = TestSuspension()
+        ops.connectSuspension = suspension
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+
+        let restore = deps.flow.restoreSavedSession()
+        #expect(deps.state.isRestoringSession)
+        await suspension.waitUntilReached()
+        #expect(deps.state.isRestoringSession)
+        suspension.release()
+        await restore.value
+
+        #expect(!deps.state.isRestoringSession)
+    }
+}
+
+// ============================================================================
+// MARK: - Connect with Passkey
+// ============================================================================
+
+@Suite("WalletConnectionFlow: Connect with Passkey")
+struct WalletConnectionPasskeyTests {
+
+    @Test("Connect with Passkey with session: DemoState mirrors the kit, balances refreshed, no picker")
+    @MainActor
+    func passkeyConnectSessionRestored() async throws {
+        let ops = MockConnectionOperations()
+        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult(restoredFromSession: true)
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+
+        let result = try await deps.flow.connectWithPasskey()
 
         #expect(result == WalletConnectionFixtures.makeConnectedResult(restoredFromSession: true))
         #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
@@ -37,6 +111,10 @@ struct WalletConnectionAutoConnectTests {
         #expect(ops.connectWalletCallCount == 1)
         #expect(ops.lastConnectOptions?.prompt == true)
         #expect(deps.log.entries.contains { $0.level == .success && $0.message == "Restored from saved session." })
+        let row = WalletStatusCredentialRow(credentialId: deps.state.credentialId)
+        #expect(row.label == "Credential ID:")
+        #expect(row.value == WalletConnectionFixtures.credentialId)
+        #expect(row.note == nil)
     }
 
     @Test("A refused account build clears the connection and propagates the SDK error")
@@ -50,7 +128,7 @@ struct WalletConnectionAutoConnectTests {
         WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
 
         let thrown = await #expect(throws: SmartAccountWalletException.CodeNotAccepted.self) {
-            _ = try await deps.flow.autoConnect()
+            _ = try await deps.flow.connectWithPasskey()
         }
 
         #expect(thrown === refusal)
@@ -67,7 +145,7 @@ struct WalletConnectionAutoConnectTests {
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
         WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
 
-        let result = try await deps.flow.autoConnect()
+        let result = try await deps.flow.connectWithPasskey()
 
         #expect(result == WalletConnectionFixtures.makeAmbiguousResult())
         WalletConnectionFixtures.expectDisconnected(deps.state)
@@ -82,21 +160,20 @@ struct WalletConnectionAutoConnectTests {
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
         WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
 
-        let result = try await deps.flow.autoConnect()
+        let result = try await deps.flow.connectWithPasskey()
 
         #expect(result == nil)
         WalletConnectionFixtures.expectDisconnected(deps.state)
     }
 
-    // Test: nil returned from connectWallet — no state change
-    @Test("Auto-connect — nil result returns nil, no state change")
+    @Test("Connect with Passkey: a nil result returns nil, no state change")
     @MainActor
-    func autoConnectReturnsNil() async throws {
+    func passkeyConnectReturnsNil() async throws {
         let ops = MockConnectionOperations()
         ops.connectWalletResult = nil
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
-        let result = try await deps.flow.autoConnect()
+        let result = try await deps.flow.connectWithPasskey()
 
         #expect(result == nil)
         #expect(deps.state.isConnected == false)
@@ -115,7 +192,7 @@ struct WalletConnectionAutoConnectTests {
         let deps = WalletConnectionFixtures.makeFlow(ops: ops, balances: balances)
 
         await #expect(throws: CancellationError.self) {
-            _ = try await deps.flow.autoConnect()
+            _ = try await deps.flow.connectWithPasskey()
         }
 
         #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
@@ -124,172 +201,58 @@ struct WalletConnectionAutoConnectTests {
 }
 
 // ============================================================================
-// MARK: - Path B: Connect via Indexer
+// MARK: - Open Wallet by Address
 // ============================================================================
 
-@Suite("WalletConnectionFlow: Path B — Connect via Indexer")
-struct WalletConnectionIndexerTests {
+@Suite("WalletConnectionFlow: Open Wallet by Address")
+struct WalletConnectionOpenByAddressTests {
 
-    // Test 3: Indexer single result — Connected, pop expected
-    @Test("Indexer single result — DemoState connected, no picker")
+    @Test("Opens the contract without a credential, refreshes balances, and logs one line naming it")
     @MainActor
-    func indexerSingleResult() async throws {
+    func opensWithoutCredential() async throws {
         let ops = MockConnectionOperations()
-        ops.authResult = WalletConnectionFixtures.makeAuthResult()
-        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
-        ops.connectionAfterConnect = WalletConnectionFixtures.connection()
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection(credentialId: nil)
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        ops.events = MainScreenFlow.kitEventListener(activityLog: deps.log, cleanups: deps.state.credentialCleanups)
 
-        let result = try await deps.flow.connectViaIndexer()
+        let opened = try await deps.flow.openWalletByAddress(contractAddress: WalletConnectionFixtures.contractId)
 
-        #expect(result == WalletConnectionFixtures.makeConnectedResult())
-        #expect(deps.state.isConnected == true)
-        #expect(ops.authCallCount == 1)
-        #expect(ops.connectWalletCallCount == 1)
-        #expect(ops.lastConnectOptions?.credentialId == WalletConnectionFixtures.credentialId)
-    }
-
-    // Test 4: Indexer ambiguous — picker candidates match
-    @Test("Indexer ambiguous — picker state contains both candidates")
-    @MainActor
-    func indexerAmbiguousResult() async throws {
-        let ops = MockConnectionOperations()
-        ops.authResult = WalletConnectionFixtures.makeAuthResult()
-        ops.connectWalletResult = WalletConnectionFixtures.makeAmbiguousResult()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        let result = try await deps.flow.connectViaIndexer()
-
-        guard case .ambiguous(let credId, let candidates) = result else {
-            Issue.record("Expected .ambiguous result")
-            return
-        }
-        #expect(credId == WalletConnectionFixtures.credentialId)
-        #expect(candidates.count == 2)
-        #expect(candidates.contains(WalletConnectionFixtures.contractId))
-        #expect(candidates.contains(WalletConnectionFixtures.contractId2))
-        #expect(deps.state.isConnected == false)
-    }
-
-    // Test 5: Indexer no results — nil returned
-    @Test("Indexer no results — nil, inline error expected, no state change")
-    @MainActor
-    func indexerNoResults() async throws {
-        let ops = MockConnectionOperations()
-        ops.authResult = WalletConnectionFixtures.makeAuthResult()
-        ops.connectWalletResult = nil
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        let result = try await deps.flow.connectViaIndexer()
-
-        #expect(result == nil)
-        #expect(deps.state.isConnected == false)
-        let hasError = deps.log.entries.contains { $0.level == .error }
-        #expect(hasError)
-    }
-}
-
-// ============================================================================
-// MARK: - Path C: Connect with Address
-// ============================================================================
-
-@Suite("WalletConnectionFlow: Path C — Connect with Address")
-struct WalletConnectionAddressTests {
-
-    // Test 6: Valid C-address — Connected
-    @Test("Valid C-address: DemoState mirrors the connected kit")
-    @MainActor
-    func validAddressConnects() async throws {
-        let ops = MockConnectionOperations()
-        ops.authResult = WalletConnectionFixtures.makeAuthResult()
-        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
-        ops.connectionAfterConnect = WalletConnectionFixtures.connection()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        let result = try await deps.flow.connectWithAddress(
-            contractAddress: WalletConnectionFixtures.contractId
-        )
-
-        #expect(result == WalletConnectionFixtures.makeConnectedResult())
+        #expect(opened == WalletConnectionFixtures.contractId)
+        #expect(ops.lastConnectToContractId == WalletConnectionFixtures.contractId)
+        #expect(ops.connectWalletCallCount == 0)
+        #expect(deps.state.isConnected)
         #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
-        #expect(ops.authCallCount == 1)
-        #expect(ops.connectWalletCallCount == 1)
-        #expect(ops.lastConnectOptions?.contractId == WalletConnectionFixtures.contractId)
+        #expect(deps.state.credentialId == nil)
+        #expect(deps.state.xlmBalance == "100.0")
+        let row = WalletStatusCredentialRow(credentialId: deps.state.credentialId)
+        #expect(row.label == "Passkey:")
+        #expect(row.value == "none, opened by address")
+        #expect(row.note == "Opened by its address and not verified. Check the address. " +
+            "Every action asks for its signers.")
+        let address = truncateAddress(WalletConnectionFixtures.contractId)
+        #expect(await eventually { deps.log.entries.contains { $0.message.contains(address) } })
+        #expect(deps.log.entries.filter { $0.message.contains(address) }.map(\.message) == [
+            "Connected headlessly to \(address)"
+        ])
     }
 
-    // Test 7 (validation) is enforced at the UI layer by the button's disabled state.
-    // Here we test that the address is passed through to the SDK correctly.
-    @Test("Address passed to connectWallet with both credentialId and contractId")
+    @Test("A refused contract propagates the error and keeps the previous connection")
     @MainActor
-    func addressAndCredentialPassedToSdk() async throws {
+    func refusalPropagates() async {
+        let refusal = SmartAccountWalletException.CodeNotAccepted(message: "refused build")
         let ops = MockConnectionOperations()
-        ops.authResult = WalletConnectionFixtures.makeAuthResult(
-            credentialId: WalletConnectionFixtures.credentialId2
-        )
-        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
+        ops.connectToContractError = refusal
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
 
-        _ = try await deps.flow.connectWithAddress(
-            contractAddress: WalletConnectionFixtures.contractId2
-        )
-
-        #expect(ops.lastConnectOptions?.credentialId == WalletConnectionFixtures.credentialId2)
-        #expect(ops.lastConnectOptions?.contractId == WalletConnectionFixtures.contractId2)
-    }
-
-    // Test 8: Connect fails — nil returned
-    @Test("Connect with address fails — nil returned, no state change")
-    @MainActor
-    func addressConnectFails() async throws {
-        let ops = MockConnectionOperations()
-        ops.authResult = WalletConnectionFixtures.makeAuthResult()
-        ops.connectWalletResult = nil
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        let result = try await deps.flow.connectWithAddress(
-            contractAddress: WalletConnectionFixtures.contractId
-        )
-
-        #expect(result == nil)
-        #expect(deps.state.isConnected == false)
-    }
-}
-
-// ============================================================================
-// MARK: - Cancellation
-// ============================================================================
-
-@Suite("WalletConnectionFlow: Cancellation")
-struct WalletConnectionCancellationTests {
-
-    // Test 12: Cancellation during indexer auth — throws user-cancelled error
-    @Test("Indexer — authenticate passkey throws cancelled, propagates")
-    @MainActor
-    func indexerAuthCancelled() async {
-        let ops = MockConnectionOperations()
-        ops.authError = MockCancelledPasskeyError()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        await #expect(throws: (any Error).self) {
-            _ = try await deps.flow.connectViaIndexer()
+        let thrown = await #expect(throws: SmartAccountWalletException.CodeNotAccepted.self) {
+            _ = try await deps.flow.openWalletByAddress(contractAddress: WalletConnectionFixtures.contractId2)
         }
-        #expect(deps.state.isConnected == false)
-    }
 
-    // Test 12b: Cancellation during address auth — throws user-cancelled error
-    @Test("Address — authenticate passkey throws cancelled, propagates")
-    @MainActor
-    func addressAuthCancelled() async {
-        let ops = MockConnectionOperations()
-        ops.authError = MockCancelledPasskeyError()
-        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
-
-        await #expect(throws: (any Error).self) {
-            _ = try await deps.flow.connectWithAddress(
-                contractAddress: WalletConnectionFixtures.contractId
-            )
-        }
-        #expect(deps.state.isConnected == false)
+        #expect(thrown === refusal)
+        #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
+        #expect(deps.state.credentialId == WalletConnectionFixtures.credentialId)
+        #expect(deps.balances.reads.isEmpty)
     }
 }
 
@@ -300,7 +263,7 @@ struct WalletConnectionCancellationTests {
 @Suite("WalletConnectionFlow: Network Error")
 struct WalletConnectionNetworkErrorTests {
 
-    // Test 13: Network error during connectWallet — throws
+    // Network error during connectWallet — throws
     @Test("connectWallet network error — throws, no state change")
     @MainActor
     func connectWalletNetworkError() async {
@@ -309,7 +272,7 @@ struct WalletConnectionNetworkErrorTests {
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
         await #expect(throws: (any Error).self) {
-            _ = try await deps.flow.autoConnect()
+            _ = try await deps.flow.connectWithPasskey()
         }
         #expect(deps.state.isConnected == false)
     }
@@ -323,7 +286,7 @@ struct WalletConnectionNetworkErrorTests {
 struct WalletConnectionFinalizeTests {
 
     // Finalize with chosen contract — Connected, no second WebAuthn prompt
-    @Test("finalizeAmbiguous — uses supplied credentialId, no authenticate call")
+    @Test("finalizeAmbiguous — connects the supplied credentialId and contract without a prompt")
     @MainActor
     func finalizeAmbiguousNoReauth() async throws {
         let ops = MockConnectionOperations()
@@ -337,7 +300,7 @@ struct WalletConnectionFinalizeTests {
         )
 
         #expect(result != nil)
-        #expect(ops.authCallCount == 0, "finalizeAmbiguous must not re-prompt WebAuthn")
+        #expect(ops.lastConnectOptions?.prompt == false, "finalizeAmbiguous must not re-prompt WebAuthn")
         #expect(ops.connectWalletCallCount == 1)
         #expect(ops.lastConnectOptions?.credentialId == WalletConnectionFixtures.credentialId)
         #expect(ops.lastConnectOptions?.contractId == WalletConnectionFixtures.contractId)

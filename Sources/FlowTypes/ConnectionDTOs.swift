@@ -22,8 +22,8 @@ public struct WalletConnectOptions: Sendable, Equatable {
     /// credential is resolved via a WebAuthn ceremony.
     public let credentialId: String?
 
-    /// Contract address to connect to directly, or `nil` when resolved via the
-    /// indexer or derivation cascade.
+    /// Contract address to connect to directly, or `nil` when resolved from the
+    /// session or the passkey.
     public let contractId: String?
 
     /// When `true`, triggers a WebAuthn ceremony if no valid session exists.
@@ -43,25 +43,6 @@ public struct WalletConnectOptions: Sendable, Equatable {
             contractId: contractId,
             prompt: prompt
         )
-    }
-}
-
-// ============================================================================
-// MARK: - PasskeyCredential
-// ============================================================================
-
-/// Demo-layer DTO carrying the credential ID returned by a WebAuthn ceremony.
-///
-/// Isolates `ConnectionOperationsType` from the SDK's `OZAuthenticatePasskeyResult`,
-/// which carries full signature material not needed by the connection flow.
-public struct PasskeyCredential: Sendable {
-
-    /// Base64URL-encoded credential identifier produced by the WebAuthn ceremony.
-    public let credentialId: String
-
-    /// Initializes a `PasskeyCredential`.
-    public init(credentialId: String) {
-        self.credentialId = credentialId
     }
 }
 
@@ -110,14 +91,6 @@ extension OZConnectWalletResult {
         case .ambiguous(let credentialId, let candidates):
             return .ambiguous(credentialId: credentialId, candidates: candidates)
         }
-    }
-}
-
-extension OZAuthenticatePasskeyResult {
-
-    /// Maps the SDK `OZAuthenticatePasskeyResult` to `PasskeyCredential`.
-    public var asPasskeyCredential: PasskeyCredential {
-        PasskeyCredential(credentialId: credentialId)
     }
 }
 

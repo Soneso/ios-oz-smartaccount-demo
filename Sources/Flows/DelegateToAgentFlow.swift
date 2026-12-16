@@ -269,7 +269,7 @@ public final class DelegateToAgentFlow {
     // -------------------------------------------------------------------------
 
     /// The submit entry point of the delegation screen: a context-rule change
-    /// through ``ContextRuleFlow/authorizeRuleChange(pick:submit:)`` that
+    /// through ``ContextRuleFlow/authorizeRuleChange(action:pick:submit:)`` that
     /// delegates with
     /// ``delegateToAgent(agentPublicKey:tokenContract:amount:periodLedgers:validUntilOffsetLedgers:tokenDecimals:ruleName:selectedSigners:delegatedSecrets:ed25519Secrets:)``.
     /// Submits nothing while the signers load, after the load failed, or after
@@ -283,7 +283,7 @@ public final class DelegateToAgentFlow {
         _ request: DelegationRequest,
         pick: (SignerLoad) async -> PickedSigners?
     ) async -> AuthorizedSubmission<DelegationResult> {
-        await contextRuleFlow.authorizeRuleChange(pick: pick) { authorized in
+        await contextRuleFlow.authorizeRuleChange(action: "Delegating", pick: pick) { authorized in
             let picked = authorized.picked
             return await delegateToAgent(
                 agentPublicKey: request.agentPublicKey,

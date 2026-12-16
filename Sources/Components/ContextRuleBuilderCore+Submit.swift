@@ -175,6 +175,7 @@ extension ContextRuleBuilderCore {
         isAuthorizing = true
         defer { isAuthorizing = false }
         let outcome = await resolvedFlow().authorizeRuleChange(
+            action: editing ? "Editing a rule" : "Creating a rule",
             pick: { load in
                 guard editToken.map(editFollowUps.isCurrent) ?? true else { return nil }
                 return await presentSignerPicker(load, editing: editing)
@@ -198,10 +199,23 @@ extension ContextRuleBuilderCore {
                 }
             }
         )
-        if case .failed(let message) = outcome, editToken.map(editFollowUps.isCurrent) ?? true {
+        guard editToken.map(editFollowUps.isCurrent) ?? true else { return }
+        showUnsubmitted(outcome)
+    }
+
+    /// Shows why a rule change submitted nothing: a failed signer load or a
+    /// missing passkey. A dismissed picker or a change in progress shows nothing.
+    @MainActor
+    private func showUnsubmitted<Value>(_ outcome: AuthorizedSubmission<Value>) {
+        switch outcome {
+        case .failed(let message):
             errorMessage = "\(message) Submit again to retry."
-            scrollTarget = Self.errorBannerAnchor
+        case .needsPasskey(let message):
+            errorMessage = message
+        case .submitted, .cancelled, .inProgress:
+            return
         }
+        scrollTarget = Self.errorBannerAnchor
     }
 
     internal func validateEditForm() -> [String: String] {

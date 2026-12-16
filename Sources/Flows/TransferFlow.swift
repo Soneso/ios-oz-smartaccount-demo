@@ -328,6 +328,8 @@ public final class TransferFlow {
         pick: (SignerLoad) async -> PickedSigners?
     ) async throws -> AuthorizedSubmission<TransferResult> {
         let authorization = await SignerRequirements.authorize(
+            action: "Transferring",
+            hasConnectedPasskey: demoState.credentialId != nil,
             load: { await loadSigners(tokenContract: tokenContract) },
             needsPicker: SignerRequirements.needsPicker,
             pick: pick

@@ -55,46 +55,6 @@ struct WalletConnectOptionsToSDKTests {
 }
 
 // ============================================================================
-// MARK: - OZAuthenticatePasskeyResult.asPasskeyCredential
-// ============================================================================
-
-@Suite("DTOConversion: OZAuthenticatePasskeyResult.asPasskeyCredential")
-struct AuthenticatePasskeyResultAsPasskeyCredentialTests {
-
-    /// Builds an `OZAuthenticatePasskeyResult` with synthetic but correctly-sized
-    /// byte buffers. The 64-byte signature requirement is enforced by
-    /// `OZWebAuthnSignature.init`, so this helper catches size bugs immediately.
-    private func makeAuthResult(credentialId: String) throws -> OZAuthenticatePasskeyResult {
-        let signature = try OZWebAuthnSignature(
-            authenticatorData: Data(repeating: 0xAB, count: 37),
-            clientData: Data(repeating: 0xCD, count: 100),
-            signature: Data(repeating: 0xEF, count: 64)
-        )
-        return OZAuthenticatePasskeyResult(
-            credentialId: credentialId,
-            signature: signature,
-            publicKey: Data(repeating: 0x04, count: 65)
-        )
-    }
-
-    @Test("asPasskeyCredential projects credentialId correctly")
-    func projectsCredentialId() throws {
-        let result = try makeAuthResult(credentialId: "test-credential-id-1234")
-        let credential = result.asPasskeyCredential
-        #expect(credential.credentialId == "test-credential-id-1234")
-    }
-
-    @Test("asPasskeyCredential returns a PasskeyCredential (not the full result)")
-    func returnsPasskeyCredentialType() throws {
-        let result = try makeAuthResult(credentialId: "my-cred")
-        let credential = result.asPasskeyCredential
-        // Only credentialId is exposed — signature material is not carried through.
-        #expect(type(of: credential) == PasskeyCredential.self)
-        #expect(credential.credentialId == "my-cred")
-    }
-}
-
-// ============================================================================
 // MARK: - OZDeployPendingResult.asPendingDeployResult
 // ============================================================================
 

@@ -120,6 +120,18 @@ public final class DemoState: ObservableObject {
     /// Screens observe this value to render connected / disconnected UI.
     @Published public private(set) var connectionState: ConnectionState = .disconnected
 
+    /// Grows whenever the connection ends or moves to another contract, so a
+    /// balance read started for one wallet can tell that its wallet is gone.
+    public private(set) var connectionGeneration: Int = 0
+
+    /// True from launch until the start settled: the kit is ready and the saved
+    /// session restore ended, or the kit failed to initialise. Create Wallet and
+    /// Connect Wallet are disabled meanwhile.
+    @Published public private(set) var isRestoringSession: Bool = true
+
+    /// The app start, run once and shared by every window; see ``runStartOnce(_:)``.
+    private var startTask: Task<Void, Never>?
+
     /// The one lock every connection-changing flow holds; see ``ConnectionFlowLock``.
     ///
     /// Hosted here because every flow and screen that changes the connection
@@ -279,6 +291,20 @@ public final class DemoState: ObservableObject {
         walletConnector = connector
     }
 
+    /// Runs `body` as the app start on the first call; every call returns when
+    /// that run ended. The run is a task of its own, so a window that closes
+    /// or a view that disappears does not cancel it.
+    public func runStartOnce(_ body: @escaping @MainActor () async -> Void) async {
+        let task = startTask ?? Task { await body() }
+        startTask = task
+        await task.value
+    }
+
+    /// Marks whether the saved session is being restored.
+    public func setRestoringSession(_ restoring: Bool) {
+        isRestoringSession = restoring
+    }
+
     /// Mirrors a kit connection: a contract means connected, `nil` means disconnected.
     ///
     /// The balances and the pending-request count belong to one wallet, so they
@@ -291,6 +317,7 @@ public final class DemoState: ObservableObject {
             xlmBalance = nil
             demoTokenBalance = nil
             pendingRequestCount = 0
+            connectionGeneration += 1
         }
         if let contractId {
             connectionState = .connected(contractId: contractId, credentialId: credentialId)

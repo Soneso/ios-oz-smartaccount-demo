@@ -9,6 +9,7 @@ import Foundation
 #else
 @testable import SmartAccountDemoMacLib
 #endif
+import stellarsdk
 import Testing
 
 // ============================================================================
@@ -62,12 +63,6 @@ enum WalletConnectionFixtures {
         nickname: String? = nil
     ) -> PendingCredentialInfo {
         PendingCredentialInfo(credentialId: credentialId, contractId: contractId, nickname: nickname)
-    }
-
-    static func makeAuthResult(
-        credentialId: String = Self.credentialId
-    ) -> PasskeyCredential {
-        PasskeyCredential(credentialId: credentialId)
     }
 
     /// Connects the fake kit and `state` to ``connection(contractId:credentialId:)``
@@ -141,7 +136,7 @@ struct WalletConnectionFlowDeps {
 
 /// Configurable mock for `ConnectionOperationsType` that also plays the kit.
 ///
-/// Control return values via the `connect*`, `auth*`, `deploy*`, etc. properties.
+/// Control return values via the `connect*`, `deploy*`, etc. properties.
 /// `connection` is the fake kit's connection, set independently of the return
 /// values: a call changes it only through its `connectionAfter*` property.
 /// Records calls so tests can assert on parameters.
@@ -162,10 +157,12 @@ final class MockConnectionOperations: ConnectionOperationsType, @unchecked Senda
     private(set) var connectWalletCallCount: Int = 0
     private(set) var lastConnectOptions: WalletConnectOptions?
 
-    // Authenticate
-    var authResult: PasskeyCredential?
-    var authError: Error?
-    private(set) var authCallCount: Int = 0
+    // Connect to contract; shares `connectionAfterConnect` and `connectSuspension`
+    var connectToContractError: Error?
+    private(set) var connectToContractCallCount: Int = 0
+    private(set) var lastConnectToContractId: String?
+    /// Receives the event the kit emits after a headless connect.
+    var events: OZSmartAccountEventListener?
 
     // Deploy pending
     var deployResult: PendingDeployResult?
@@ -201,13 +198,21 @@ final class MockConnectionOperations: ConnectionOperationsType, @unchecked Senda
         return connectWalletResult
     }
 
-    func authenticatePasskey() async throws -> PasskeyCredential {
-        authCallCount += 1
-        if let error = authError { throw error }
-        guard let result = authResult else {
-            preconditionFailure("MockConnectionOperations: authResult not configured")
+    /// Connect calls of either kind.
+    var connectCallCount: Int { connectWalletCallCount + connectToContractCallCount }
+
+    func connectToContract(contractId: String) async throws -> String {
+        connectToContractCallCount += 1
+        lastConnectToContractId = contractId
+        if let error = connectToContractError { throw error }
+        if let connectionAfterConnect { connection = connectionAfterConnect }
+        try events?(.walletConnectedHeadless(contractId: contractId))
+        if let connectSuspension {
+            self.connectSuspension = nil
+            await connectSuspension.suspend()
+            try Task.checkCancellation()
         }
-        return result
+        return contractId
     }
 
     func deployPendingCredential(

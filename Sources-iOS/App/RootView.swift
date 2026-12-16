@@ -18,6 +18,8 @@ struct RootView: View {
     @State private var navigationPath = NavigationPath()
 
     @EnvironmentObject private var appTheme: AppThemeState
+    @EnvironmentObject private var demoState: DemoState
+    @EnvironmentObject private var activityLog: ActivityLogState
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -34,6 +36,14 @@ struct RootView: View {
         // neutral Color.primary.
         .foregroundStyle(Color.brandOnSurface)
         .preferredColorScheme(appTheme.mode.preferredColorScheme)
+        // The app start runs here, above navigation, whichever screen shows first.
+        .task {
+            await MainScreenFlow(
+                demoState: demoState,
+                activityLog: activityLog,
+                demoTokenService: makeDemoTokenService(activityLog: activityLog)
+            ).start()
+        }
     }
 
     // -------------------------------------------------------------------------

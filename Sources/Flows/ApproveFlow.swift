@@ -554,6 +554,8 @@ public final class ApproveFlow {
         pick: (SignerLoad) async -> PickedSigners?
     ) async throws -> AuthorizedSubmission<ApproveResult> {
         let authorization = await SignerRequirements.authorize(
+            action: "Approving",
+            hasConnectedPasskey: demoState.credentialId != nil,
             load: { await loadSigners(tokenContract: tokenContract) },
             needsPicker: SignerRequirements.needsPicker,
             pick: pick

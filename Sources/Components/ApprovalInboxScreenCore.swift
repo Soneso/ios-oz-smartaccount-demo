@@ -270,6 +270,7 @@ public struct ApprovalInboxScreenCore: View {
                     decoded: resolvedFlow().decodeCall(request),
                     busy: busyIds.contains(request.id),
                     enabled: !actionInFlight,
+                    hasConnectedPasskey: demoState.credentialId != nil,
                     needsReport: reportPending.contains(request.id),
                     onApprove: { Task { await approve(request) } },
                     onReject: { presentReject(request) },
@@ -446,6 +447,9 @@ private struct RequestCard: View {
     let decoded: DecodedCall
     let busy: Bool
     let enabled: Bool
+    /// Without a connected passkey the card shows why it cannot approve in
+    /// place of Approve; Reject signs nothing and stays.
+    let hasConnectedPasskey: Bool
     let needsReport: Bool
     let onApprove: () -> Void
     let onReject: () -> Void
@@ -515,10 +519,17 @@ private struct RequestCard: View {
         // declined.
         let canApprove = enabled && decoded.kind != .undecodable
         return HStack(spacing: 12) {
-            LoadingButton("Approve", loadingLabel: "Approving...", style: .primary) {
-                await MainActor.run { onApprove() }
+            if hasConnectedPasskey {
+                LoadingButton("Approve", loadingLabel: "Approving...", style: .primary) {
+                    await MainActor.run { onApprove() }
+                }
+                .disabled(!canApprove || busy)
+            } else {
+                Text(ApprovalInboxFlow.needsPasskeyError)
+                    .font(Typography.secondary)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .disabled(!canApprove || busy)
             LoadingButton("Reject", style: .outlinedDestructive) {
                 await MainActor.run { onReject() }
             }

@@ -214,6 +214,11 @@ extension ContextRuleFlow {
         case .failed(let message):
             return .stop(message)
         case .loaded(let load):
+            // Without a connected passkey nobody is left to sign when the account
+            // has no signers, whether or not the requirement changed.
+            if load.signers.isEmpty && demoState.credentialId == nil {
+                return .stop(SignerRequirements.needsPasskeyMessage("Editing a rule"))
+            }
             let keys = EditSigning.keys(of: load.requirement)
             guard keys != signing.requirementKeys else { return .sign(signing.signers) }
             guard let renewed = try await reauthorization.reselect(load) else {

@@ -511,10 +511,13 @@ public final class ContextRuleFlow {
     /// after the picker was dismissed.
     ///
     /// - Parameters:
+    ///   - action: Names the change in the `.needsPasskey` message, such as
+    ///     `Removing a rule`.
     ///   - pick: Shows the signer picker for the load and returns the chosen
     ///     signers, or `nil` when the user dismissed it.
     ///   - submit: Submits the change with the signers.
     public func authorizeRuleChange<Value: Sendable>(
+        action: String,
         pick: (SignerLoad) async -> PickedSigners?,
         submit: (AuthorizedSigners) async throws -> Value
     ) async rethrows -> AuthorizedSubmission<Value> {
@@ -522,6 +525,8 @@ public final class ContextRuleFlow {
         isAuthorizingRuleChange = true
         defer { isAuthorizingRuleChange = false }
         let authorization = await SignerRequirements.authorize(
+            action: action,
+            hasConnectedPasskey: demoState.credentialId != nil,
             load: { await loadSigners() },
             needsPicker: SignerRequirements.needsPicker,
             pick: pick

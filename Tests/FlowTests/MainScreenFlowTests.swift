@@ -403,3 +403,230 @@ struct MainScreenFlowTests {
         return violations
     }
 }
+
+// ============================================================================
+// MARK: - Balance refresh across a connection change
+// ============================================================================
+
+/// The balance refresh runs outside the connection lock; a balance read for a
+/// wallet that is no longer connected must not reach `DemoState`.
+@Suite("MainScreenFlow: balance refresh across a connection change")
+struct MainScreenFlowBalanceScopeTests {
+
+    @Test("A balance that arrives after Disconnect is dropped")
+    @MainActor
+    func refreshDropsBalanceAfterDisconnect() async throws {
+        let ops = MockConnectionOperations()
+        let suspension = TestSuspension()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
+        deps.balances.suspension = suspension
+
+        let refresh = Task { await deps.mainFlow.refreshBalances() }
+        await suspension.waitUntilReached()
+        try await deps.mainFlow.disconnect()
+        suspension.release()
+        await refresh.value
+
+        WalletConnectionFixtures.expectDisconnected(deps.state)
+        #expect(!deps.log.entries.contains { $0.message == "Balances refreshed." })
+    }
+
+    @Test("A DEMO balance that arrives after Disconnect is dropped")
+    @MainActor
+    func demoBalanceDroppedAfterDisconnect() async throws {
+        let ops = MockConnectionOperations()
+        let suspension = TestSuspension()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
+        deps.state.setDemoTokenContractId(WalletConnectionFixtures.contractId2)
+        deps.balances.suspension = suspension
+
+        let refresh = Task { try await deps.mainFlow.updateDemoTokenBalance() }
+        await suspension.waitUntilReached()
+        try await deps.mainFlow.disconnect()
+        suspension.release()
+        try await refresh.value
+
+        #expect(deps.state.demoTokenBalance == nil)
+    }
+
+    @Test("A balance that arrives after another wallet connected is dropped")
+    @MainActor
+    func refreshDropsBalanceAfterAnotherConnection() async throws {
+        let ops = MockConnectionOperations()
+        let suspension = TestSuspension()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        WalletConnectionFixtures.connectWithBalances(ops: ops, state: deps.state)
+        deps.balances.suspension = suspension
+
+        let refresh = Task { await deps.mainFlow.refreshBalances() }
+        await suspension.waitUntilReached()
+        let other = WalletConnectionFixtures.contractId2
+        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult(contractId: other)
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection(contractId: other)
+        deps.balances.balances[DemoConfig.nativeTokenContract] = 50_000_000
+        _ = try await deps.flow.connectWithPasskey()
+        deps.balances.balances[DemoConfig.nativeTokenContract] = FakeBalanceFetcher.defaultXlmBaseUnits
+        suspension.release()
+        await refresh.value
+
+        #expect(deps.state.contractId == other)
+        #expect(deps.state.xlmBalance == "5.0")
+    }
+}
+
+// ============================================================================
+// MARK: - App start
+// ============================================================================
+
+/// `start()` runs without any screen: the root view calls it once per window.
+@Suite("MainScreenFlow: app start")
+@MainActor
+struct MainScreenFlowStartTests {
+
+    /// Storage holding an expired session, which a restore clears and reports.
+    private static func storageWithExpiredSession() async throws -> OZInMemoryStorageAdapter {
+        let storage = OZInMemoryStorageAdapter()
+        try await storage.saveSession(OZStoredSession(
+            credentialId: WalletConnectionFixtures.credentialId,
+            contractId: WalletConnectionFixtures.contractId,
+            connectedAt: 1_000,
+            expiresAt: 2_000
+        ))
+        return storage
+    }
+
+    private static func state(storage: OZInMemoryStorageAdapter) -> DemoState {
+        let state = DemoState()
+        state.setWebAuthnProvider(MockWebAuthnProvider())
+        state.setStorage(storage)
+        return state
+    }
+
+    @Test("The start creates the kit, restores the saved session and settles")
+    func startRestoresAndSettles() async throws {
+        let storage = try await Self.storageWithExpiredSession()
+        let state = Self.state(storage: storage)
+        let log = ActivityLogState()
+
+        await MainScreenFlow(demoState: state, activityLog: log).start()
+
+        #expect(state.kit != nil)
+        #expect(try await storage.getSession() == nil)
+        #expect(!state.isConnected)
+        #expect(!state.isRestoringSession)
+        #expect(await eventually { log.entries.contains { $0.message.hasPrefix("Session expired for ") } })
+        #expect(!log.entries.contains { $0.message.hasPrefix("Session restore failed") })
+    }
+
+    @Test("A start whose kit cannot be created settles")
+    func failedInitSettles() async {
+        let state = DemoState()
+        state.setStorage(OZInMemoryStorageAdapter())
+
+        await MainScreenFlow(demoState: state, activityLog: ActivityLogState()).start()
+
+        #expect(state.kit == nil)
+        #expect(!state.isRestoringSession)
+    }
+
+    @Test("A start with an existing kit restores the saved session and settles")
+    func existingKitRestoresAndSettles() async throws {
+        let storage = try await Self.storageWithExpiredSession()
+        let state = Self.state(storage: storage)
+        let config = try MainScreenFlow.makeKitConfig(
+            webAuthnProvider: state.webAuthnProvider,
+            storage: storage,
+            walletAdapter: nil,
+            ed25519Adapter: nil
+        )
+        let kit = OZSmartAccountKit.create(config: config)
+        state.setKit(kit)
+
+        await MainScreenFlow(demoState: state, activityLog: ActivityLogState()).start()
+
+        #expect(state.kit === kit)
+        #expect(try await storage.getSession() == nil)
+        #expect(!state.isRestoringSession)
+    }
+
+    @Test("A second caller joins the running start; cancelling the first caller does not end it")
+    func secondCallerJoinsRunningStart() async throws {
+        let storage = SuspendingSessionStorage(try await Self.storageWithExpiredSession())
+        let suspension = TestSuspension()
+        storage.suspension = suspension
+        let state = DemoState()
+        state.setWebAuthnProvider(MockWebAuthnProvider())
+        state.setStorage(storage)
+        let log = ActivityLogState()
+        let done = Box<[String]>([])
+
+        let first = Task { @MainActor in
+            await MainScreenFlow(demoState: state, activityLog: log).start()
+            done.value.append("first")
+        }
+        await suspension.waitUntilReached()
+        let second = Task { @MainActor in
+            await MainScreenFlow(demoState: state, activityLog: log).start()
+            done.value.append("second")
+        }
+        for _ in 0..<100 { await Task.yield() }
+        #expect(storage.sessionReads == 1)
+        #expect(done.value.isEmpty)
+        #expect(state.isRestoringSession)
+
+        first.cancel()
+        suspension.release()
+        await first.value
+        await second.value
+
+        // One restore of an expired session reads it twice: to restore it, and
+        // again before it ends it. A second restore would read it again.
+        #expect(storage.sessionReads == 2)
+        #expect(Set(done.value) == ["first", "second"])
+        #expect(try await storage.getSession() == nil)
+        #expect(log.entries.filter { $0.message == "Smart account kit initialised." }.count == 1)
+        #expect(!state.isRestoringSession)
+    }
+}
+
+// ============================================================================
+// MARK: - SuspendingSessionStorage
+// ============================================================================
+
+/// In-memory storage whose first session read waits for ``suspension`` and that
+/// counts the session reads.
+private final class SuspendingSessionStorage: OZStorageAdapter, @unchecked Sendable {
+
+    private let inner: OZInMemoryStorageAdapter
+    var suspension: TestSuspension?
+    private(set) var sessionReads = 0
+
+    init(_ inner: OZInMemoryStorageAdapter) {
+        self.inner = inner
+    }
+
+    func getSession() async throws -> OZStoredSession? {
+        sessionReads += 1
+        if let suspension {
+            self.suspension = nil
+            await suspension.suspend()
+        }
+        return try await inner.getSession()
+    }
+
+    func save(credential: OZStoredCredential) async throws { try await inner.save(credential: credential) }
+    func get(credentialId: String) async throws -> OZStoredCredential? { try await inner.get(credentialId: credentialId) }
+    func getByContract(contractId: String) async throws -> [OZStoredCredential] {
+        try await inner.getByContract(contractId: contractId)
+    }
+    func getAll() async throws -> [OZStoredCredential] { try await inner.getAll() }
+    func delete(credentialId: String) async throws { try await inner.delete(credentialId: credentialId) }
+    func update(credentialId: String, updates: OZStoredCredentialUpdate) async throws {
+        try await inner.update(credentialId: credentialId, updates: updates)
+    }
+    func clear() async throws { try await inner.clear() }
+    func saveSession(_ session: OZStoredSession) async throws { try await inner.saveSession(session) }
+    func clearSession() async throws { try await inner.clearSession() }
+}

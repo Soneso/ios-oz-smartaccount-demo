@@ -230,6 +230,10 @@ public final class ApprovalInboxFlow {
     private static let confirmedNoHashSentinel = "<confirmed-without-hash>"
 
     private static let noWalletError = "No wallet connected. Connect a wallet to approve."
+
+    /// Shown in place of Approve, and returned by ``approveRequest(_:)``, without
+    /// a connected passkey: the approval signs with the connected passkey only.
+    public static let needsPasskeyError = SignerRequirements.needsPasskeyMessage("Approving")
     private static let accountMismatchError =
         "This escalation targets a different smart account than the one you are connected to."
 
@@ -365,9 +369,9 @@ public final class ApprovalInboxFlow {
 
     /// Rebuilds and re-submits the agent's exact call, then reports the outcome.
     ///
-    /// Before submitting, guards in order: a wallet must be connected; the
-    /// escalation must target the connected smart account (BEFORE any passkey
-    /// ceremony); the stored arguments must decode; and a fresh
+    /// Before submitting, guards in order: a wallet must be connected with a
+    /// passkey; the escalation must target the connected smart account (BEFORE
+    /// any passkey ceremony); the stored arguments must decode; and a fresh
     /// `GET /requests/{id}` must still report `pending` (a stale inbox /
     /// cross-device resolution aborts the submission). Once a hash is confirmed,
     /// that request is recorded and can never be re-submitted — a failed
@@ -391,50 +395,17 @@ public final class ApprovalInboxFlow {
             return try await retryReport(request)
         }
 
-        guard let contractCall = contractCallProvider() else {
-            return ApprovalResult(success: false, error: Self.noWalletError)
-        }
-
-        // Account-scope guard: refuse before any ceremony when the escalation
-        // targets a different smart account than the connected one.
-        guard let connectedAccount = demoState.contractId else {
-            return ApprovalResult(success: false, error: Self.noWalletError)
-        }
-        guard connectedAccount == request.smartAccount else {
-            activityLog.error(Self.accountMismatchError)
-            return ApprovalResult(success: false, error: Self.accountMismatchError)
-        }
-
+        let contractCall: any ContractCallOperationsType
         let targetArgs: [SCValXDR]
-        do {
-            targetArgs = try ScValDecoding.decodeArgs(request.args)
-        } catch {
-            let message = "Cannot decode the stored call arguments. Do not approve."
-            activityLog.error(message)
+        switch preparedCall(request) {
+        case .ready(let call, let args):
+            contractCall = call
+            targetArgs = args
+        case .refused(let message):
             return ApprovalResult(success: false, error: message)
         }
-
-        if let signerError = await connectedPasskeyOnlyError(target: request.target) {
-            return ApprovalResult(success: false, error: signerError)
-        }
-
-        // Re-check the request is still pending immediately before submitting so
-        // a stale inbox / cross-device resolution does not trigger a duplicate
-        // on-chain transfer.
-        do {
-            let latest = try await coordination.getRequest(request.id)
-            if latest.status != CoordinationRequest.statusPending {
-                let message = "This escalation is no longer pending (status: \(latest.status)); " +
-                    "it was resolved elsewhere. Refresh the inbox."
-                activityLog.info(message)
-                return ApprovalResult(success: false, error: message)
-            }
-        } catch let error as CancellationError {
-            throw error
-        } catch {
-            let message = ActivityLogState.redact(actionableMessage(for: error))
-            activityLog.error("Could not re-check the escalation before submitting: \(message)")
-            return ApprovalResult(success: false, error: message)
+        if let refusal = try await submissionRefusal(request) {
+            return ApprovalResult(success: false, error: refusal)
         }
 
         activityLog.info(
@@ -663,6 +634,71 @@ public final class ApprovalInboxFlow {
         case .vec: return "vec"
         case .map: return "map"
         default: return "value"
+        }
+    }
+}
+
+// ============================================================================
+// MARK: - Checks before an approval submits
+// ============================================================================
+
+private extension ApprovalInboxFlow {
+
+    /// The submission path and decoded arguments of an approval, or why it is
+    /// refused before any network call.
+    enum PreparedCall {
+        case ready(any ContractCallOperationsType, [SCValXDR])
+        case refused(String)
+    }
+
+    /// Checks, without a network call, that a wallet is connected with a passkey,
+    /// that `request` targets it (before any passkey ceremony), and that its
+    /// stored arguments decode.
+    func preparedCall(_ request: CoordinationRequest) -> PreparedCall {
+        guard let contractCall = contractCallProvider(), let connectedAccount = demoState.contractId else {
+            return .refused(Self.noWalletError)
+        }
+        guard demoState.credentialId != nil else {
+            return .refused(Self.needsPasskeyError)
+        }
+        guard connectedAccount == request.smartAccount else {
+            activityLog.error(Self.accountMismatchError)
+            return .refused(Self.accountMismatchError)
+        }
+        do {
+            return .ready(contractCall, try ScValDecoding.decodeArgs(request.args))
+        } catch {
+            let message = "Cannot decode the stored call arguments. Do not approve."
+            activityLog.error(message)
+            return .refused(message)
+        }
+    }
+
+    /// Returns why `request` must not be submitted now, or `nil`: the connected
+    /// passkey alone cannot authorize it, or a fresh read shows it is no longer
+    /// pending (a stale inbox or a resolution on another device). Each reason is
+    /// logged.
+    ///
+    /// - Throws: `CancellationError` when the task is cancelled.
+    func submissionRefusal(_ request: CoordinationRequest) async throws -> String? {
+        if let signerError = await connectedPasskeyOnlyError(target: request.target) {
+            return signerError
+        }
+        do {
+            let latest = try await coordination.getRequest(request.id)
+            guard latest.status == CoordinationRequest.statusPending else {
+                let message = "This escalation is no longer pending (status: \(latest.status)); " +
+                    "it was resolved elsewhere. Refresh the inbox."
+                activityLog.info(message)
+                return message
+            }
+            return nil
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            let message = ActivityLogState.redact(actionableMessage(for: error))
+            activityLog.error("Could not re-check the escalation before submitting: \(message)")
+            return message
         }
     }
 }

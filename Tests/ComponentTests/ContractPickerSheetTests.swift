@@ -27,7 +27,6 @@ struct ContractPickerSheetTests {
     @MainActor
     func ambiguousResultCandidatesForwarded() async throws {
         let ops = MockConnectionOperations()
-        ops.authResult = WalletConnectionFixtures.makeAuthResult()
         ops.connectWalletResult = WalletConnectionFixtures.makeAmbiguousResult(
             candidates: [
                 WalletConnectionFixtures.contractId,
@@ -36,10 +35,10 @@ struct ContractPickerSheetTests {
         )
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
-        let result = try await deps.flow.connectViaIndexer()
+        let result = try await deps.flow.connectWithPasskey()
 
         guard case .ambiguous(_, let candidates) = result else {
-            Issue.record("Expected .ambiguous result from connectViaIndexer")
+            Issue.record("Expected .ambiguous result from connectWithPasskey")
             return
         }
         #expect(candidates.count == 2)
@@ -52,14 +51,11 @@ struct ContractPickerSheetTests {
     @MainActor
     func pickerSelectionUsesOriginalCredential() async throws {
         let ops = MockConnectionOperations()
-        // First call: authenticate + ambiguous
-        ops.authResult = WalletConnectionFixtures.makeAuthResult(
-            credentialId: WalletConnectionFixtures.credentialId
-        )
+        // First call: passkey prompt + ambiguous
         ops.connectWalletResult = WalletConnectionFixtures.makeAmbiguousResult()
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
-        let firstResult = try await deps.flow.connectViaIndexer()
+        let firstResult = try await deps.flow.connectWithPasskey()
         guard case .ambiguous(let credId, _) = firstResult else {
             Issue.record("Expected .ambiguous")
             return
@@ -74,9 +70,8 @@ struct ContractPickerSheetTests {
         )
 
         #expect(finalResult != nil)
-        // authenticate should have been called exactly once (during connectViaIndexer)
-        #expect(ops.authCallCount == 1, "finalizeAmbiguous must not trigger a second WebAuthn ceremony")
-        // connectWallet called twice: once for indexer, once for finalize
+        #expect(ops.lastConnectOptions?.prompt == false, "finalizeAmbiguous must not prompt a second time")
+        // connectWallet called twice: once with the prompt, once for finalize
         #expect(ops.connectWalletCallCount == 2)
         // finalize must supply the original credentialId
         #expect(ops.lastConnectOptions?.credentialId == WalletConnectionFixtures.credentialId)
@@ -88,12 +83,11 @@ struct ContractPickerSheetTests {
     @MainActor
     func cancelDoesNotConnect() async throws {
         let ops = MockConnectionOperations()
-        ops.authResult = WalletConnectionFixtures.makeAuthResult()
         ops.connectWalletResult = WalletConnectionFixtures.makeAmbiguousResult()
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
-        // Simulate only the indexer call (cancel means finalizeAmbiguous is never called)
-        let result = try await deps.flow.connectViaIndexer()
+        // Simulate only the passkey connect (cancel means finalizeAmbiguous is never called)
+        let result = try await deps.flow.connectWithPasskey()
         guard case .ambiguous = result else {
             Issue.record("Expected .ambiguous result")
             return
@@ -109,13 +103,12 @@ struct ContractPickerSheetTests {
     @MainActor
     func singleCandidateStillAmbiguous() async throws {
         let ops = MockConnectionOperations()
-        ops.authResult = WalletConnectionFixtures.makeAuthResult()
         ops.connectWalletResult = WalletConnectionFixtures.makeAmbiguousResult(
             candidates: [WalletConnectionFixtures.contractId]
         )
         let deps = WalletConnectionFixtures.makeFlow(ops: ops)
 
-        let result = try await deps.flow.connectViaIndexer()
+        let result = try await deps.flow.connectWithPasskey()
 
         guard case .ambiguous(_, let candidates) = result else {
             Issue.record("Expected .ambiguous")

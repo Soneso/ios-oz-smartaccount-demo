@@ -19,7 +19,8 @@ import SwiftUI
 /// - "Wallet Status" header.
 /// - Contract Address row: truncated value + "Copy" button (posts toast via
 ///   `snackbarMessage` binding).
-/// - Credential ID row.
+/// - Credential ID row; for a wallet opened by its address, a passkey row and
+///   a note instead.
 /// - Divider.
 /// - Balance: "Balance:" label, XLM value, optional DEMO value, "Refresh" button.
 /// - Optional injected navigation content (iOS passes a `NavigationGrid`;
@@ -152,18 +153,26 @@ public struct WalletStatusCard<NavContent: View>: View {
                 .accessibilityHint("Copies the contract address to the clipboard")
             }
 
+            let credentialRow = WalletStatusCredentialRow(credentialId: demoState.credentialId)
             HStack(alignment: .top, spacing: Tokens.iconLabelSpacing) {
-                Text("Credential ID:")
+                Text(credentialRow.label)
                     .font(Typography.metadata)
                     .foregroundStyle(Color.brandOnSurfaceVariant)
                     .fixedSize()
 
                 Spacer()
 
-                Text(demoState.credentialId ?? "—")
+                Text(credentialRow.value)
                     .font(Typography.metadata.monospaced())
                     .lineLimit(2)
                     .multilineTextAlignment(.trailing)
+            }
+
+            if let note = credentialRow.note {
+                Text(note)
+                    .font(Typography.metadata)
+                    .foregroundStyle(Color.brandOnSurfaceVariant)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.bottom, Self.addressSectionBottomPadding)
@@ -285,6 +294,35 @@ public struct WalletStatusCard<NavContent: View>: View {
     /// Bottom padding applied to the balance section so the disconnect button
     /// has visual breathing room below.
     private static var balanceSectionBottomPadding: CGFloat { WalletStatusCardConstants.balanceSectionBottomPadding }
+}
+
+// ============================================================================
+// MARK: - WalletStatusCredentialRow
+// ============================================================================
+
+/// The credential row of the status card: the connected passkey, or, for a
+/// wallet opened by its address, a row and a note that say it has none.
+struct WalletStatusCredentialRow {
+
+    let label: String
+    let value: String
+
+    /// Shown below the row; `nil` for a passkey connection.
+    let note: String?
+
+    /// - Parameter credentialId: The connected passkey; `nil` for a wallet
+    ///   opened by its address.
+    init(credentialId: String?) {
+        if let credentialId {
+            label = "Credential ID:"
+            value = credentialId
+            note = nil
+        } else {
+            label = "Passkey:"
+            value = "none, opened by address"
+            note = "Opened by its address and not verified. Check the address. Every action asks for its signers."
+        }
+    }
 }
 
 // ============================================================================

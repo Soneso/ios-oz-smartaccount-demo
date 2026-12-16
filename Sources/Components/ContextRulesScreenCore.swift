@@ -436,7 +436,10 @@ public struct ContextRulesScreenCore: View {
             errorMessage = nil
             // The flow loads the signers and the requirement from the rules as
             // they are now and submits nothing until they have loaded.
-            let outcome = await resolvedFlow().authorizeRuleChange(pick: picker.present) { authorized in
+            let outcome = await resolvedFlow().authorizeRuleChange(
+                action: "Removing a rule",
+                pick: picker.present
+            ) { authorized in
                 let picked = authorized.picked
                 await performRemoval(
                     rule: rule,
@@ -445,8 +448,13 @@ public struct ContextRulesScreenCore: View {
                     ed25519Secrets: picked.ed25519Secrets
                 )
             }
-            if case .failed(let message) = outcome {
+            switch outcome {
+            case .failed(let message):
                 errorMessage = "\(message) Tap Remove to try again."
+            case .needsPasskey(let message):
+                errorMessage = message
+            case .submitted, .cancelled, .inProgress:
+                break
             }
         }
     }

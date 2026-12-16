@@ -42,7 +42,6 @@ struct OverlapDeps {
         let connectionOps = MockConnectionOperations()
         connectionOps.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
         connectionOps.connectionAfterConnect = WalletConnectionFixtures.connection()
-        connectionOps.authResult = WalletConnectionFixtures.makeAuthResult()
         let tokenService = MockDemoTokenService()
         tokenService.result = WalletCreationFixtures.mintedToken()
         let mainFlow = MainScreenFlow(
@@ -86,7 +85,7 @@ struct OverlapDeps {
     }
 
     /// Runs `entry` through a new connection flow instance on the shared state.
-    func connect(_ entry: ConnectEntry) async throws -> ConnectionResult? {
+    func connect(_ entry: ConnectEntry) async throws {
         let flow = WalletConnectionFlow(
             demoState: state,
             activityLog: log,
@@ -103,19 +102,19 @@ struct OverlapDeps {
 
 /// The public entries that connect a wallet.
 enum ConnectEntry: String, CaseIterable, Sendable {
-    case autoConnect, connectViaIndexer, connectWithAddress, finalizeAmbiguous
+    case restoreSavedSession, connectWithPasskey, openWalletByAddress, finalizeAmbiguous
 
     @MainActor
-    func run(_ flow: WalletConnectionFlow) async throws -> ConnectionResult? {
+    func run(_ flow: WalletConnectionFlow) async throws {
         switch self {
-        case .autoConnect:
-            return try await flow.autoConnect()
-        case .connectViaIndexer:
-            return try await flow.connectViaIndexer()
-        case .connectWithAddress:
-            return try await flow.connectWithAddress(contractAddress: WalletConnectionFixtures.contractId)
+        case .restoreSavedSession:
+            await flow.restoreSavedSession().value
+        case .connectWithPasskey:
+            _ = try await flow.connectWithPasskey()
+        case .openWalletByAddress:
+            _ = try await flow.openWalletByAddress(contractAddress: WalletConnectionFixtures.contractId)
         case .finalizeAmbiguous:
-            return try await flow.finalizeAmbiguous(
+            _ = try await flow.finalizeAmbiguous(
                 credentialId: WalletConnectionFixtures.credentialId,
                 contractAddress: WalletConnectionFixtures.contractId
             )
@@ -180,15 +179,15 @@ struct ConnectionLockOverlapTests {
         await suspension.waitUntilReached()
         let connect = Task { try await deps.connect(entry) }
         await LockSynchronization.waitForQueuedWaiters(1, on: deps.state.connectionFlowLock)
-        #expect(deps.connectionOps.connectWalletCallCount == 0)
+        #expect(deps.connectionOps.connectCallCount == 0)
 
         suspension.release()
         let created = try await creation.value
-        _ = try await connect.value
+        try await connect.value
 
         #expect(created.isDeployed)
         #expect(deps.tokenService.callCount == 1)
-        #expect(deps.connectionOps.connectWalletCallCount == 1)
+        #expect(deps.connectionOps.connectCallCount == 1)
         #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
     }
 
@@ -208,7 +207,7 @@ struct ConnectionLockOverlapTests {
         #expect(deps.walletOps.callCount == 0)
 
         suspension.release()
-        _ = try await connect.value
+        try await connect.value
         let created = try await creation.value
 
         #expect(created.isDeployed)
@@ -252,14 +251,14 @@ struct ConnectionLockOverlapTests {
 
         let creation = Task { try await deps.createWallet() }
         await suspension.waitUntilReached()
-        let connect = Task { try await deps.connect(.autoConnect) }
+        let connect = Task { try await deps.connect(.connectWithPasskey) }
         await LockSynchronization.waitForQueuedWaiters(1, on: deps.state.connectionFlowLock)
 
         creation.cancel()
         await #expect(throws: CancellationError.self) {
             _ = try await creation.value
         }
-        _ = try await connect.value
+        try await connect.value
 
         #expect(deps.tokenService.callCount == 0)
         #expect(deps.connectionOps.connectWalletCallCount == 1)
@@ -272,14 +271,14 @@ struct ConnectionLockOverlapTests {
         let suspension = TestSuspension()
         ConnectHold.sdkCall.suspend(deps, with: suspension)
 
-        let connect = Task { try await deps.connect(.autoConnect) }
+        let connect = Task { try await deps.connect(.connectWithPasskey) }
         await suspension.waitUntilReached()
         let creation = Task { try await deps.createWallet() }
         await LockSynchronization.waitForQueuedWaiters(1, on: deps.state.connectionFlowLock)
 
         connect.cancel()
         await #expect(throws: CancellationError.self) {
-            _ = try await connect.value
+            try await connect.value
         }
         let created = try await creation.value
 

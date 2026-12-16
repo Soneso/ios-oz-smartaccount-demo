@@ -10,12 +10,12 @@ import stellarsdk
 // MARK: - ConnectionResult
 // ============================================================================
 
-/// Result of a wallet connection attempt.
+/// Result of a passkey connection attempt.
 ///
-/// A successful single-contract connection produces `.connected`. When the
-/// indexer reports the passkey as a signer on more than one contract, the
-/// result is `.ambiguous` and the caller must present a picker to let the
-/// user select the desired contract before calling `finalizeAmbiguous`.
+/// A successful single-contract connection produces `.connected`. When several
+/// addresses derived from the passkey hold a wallet, the result is `.ambiguous`
+/// and the caller must present a picker to let the user select the desired
+/// contract before calling `finalizeAmbiguous`.
 public enum ConnectionResult: Sendable, Equatable {
 
     /// A single contract was resolved and the session is now active.
@@ -27,7 +27,7 @@ public enum ConnectionResult: Sendable, Equatable {
         restoredFromSession: Bool
     )
 
-    /// The indexer returned multiple candidates. The kit holds no new session;
+    /// Several derived addresses hold a wallet. The kit holds no new session;
     /// a restored session it refused may have been dropped.
     case ambiguous(credentialId: String, candidates: [String])
 }
@@ -41,8 +41,7 @@ public enum ConnectionResult: Sendable, Equatable {
 /// Only one section may be active at a time. The screen uses this value to
 /// show the spinner on the active button and disable all other section buttons.
 public enum ConnectionSection: Sendable, Equatable {
-    case auto
-    case indexer
+    case passkey
     case address
 }
 
@@ -58,8 +57,8 @@ public enum ConnectionSection: Sendable, Equatable {
 /// `OZWalletOperations` and `OZCredentialManager` that the flow requires.
 ///
 /// All SDK types are mapped to demo-layer DTOs (`WalletConnectOptions`,
-/// `PasskeyCredential`, `PendingDeployResult`, `PendingCredentialInfo`) so
-/// conforming mocks do not require `import stellarsdk`.
+/// `PendingDeployResult`, `PendingCredentialInfo`) so conforming mocks do not
+/// require `import stellarsdk`.
 public protocol ConnectionOperationsType: Sendable {
 
     /// Attempts to connect to a wallet using the provided options.
@@ -68,8 +67,9 @@ public protocol ConnectionOperationsType: Sendable {
     /// found and prompting was disabled.
     func connectWallet(options: WalletConnectOptions) async throws -> ConnectionResult?
 
-    /// Authenticates with a platform passkey and returns the credential.
-    func authenticatePasskey() async throws -> PasskeyCredential
+    /// Connects to the contract at `contractId` without a passkey and returns
+    /// the connected contract.
+    func connectToContract(contractId: String) async throws -> String
 
     /// Deploys a pending credential whose on-chain contract was never confirmed.
     func deployPendingCredential(
@@ -119,9 +119,8 @@ public struct ConnectionOperationsAdapter: ConnectionOperationsType, Sendable {
         return sdkResult.map { $0.toConnectionResult() }
     }
 
-    public func authenticatePasskey() async throws -> PasskeyCredential {
-        let sdkResult = try await kit.walletOperations.authenticatePasskey()
-        return sdkResult.asPasskeyCredential
+    public func connectToContract(contractId: String) async throws -> String {
+        try await kit.walletOperations.connectToContract(contractId: contractId).contractId
     }
 
     public func deployPendingCredential(
@@ -153,12 +152,12 @@ public struct ConnectionOperationsAdapter: ConnectionOperationsType, Sendable {
 // MARK: - WalletConnectionFlow
 // ============================================================================
 
-/// Business logic for the wallet connection screen.
+/// Business logic for the wallet connection screen and the restore at app start.
 ///
 /// Implements four connection paths:
-/// - Auto Connect: session restore or passkey-triggered indexer lookup.
-/// - Connect via Indexer: explicit passkey authentication then indexer lookup.
-/// - Connect with Address: passkey authentication then direct contract address.
+/// - Restore at app start: reconnects the saved session without a prompt.
+/// - Connect with Passkey: session restore, else a passkey prompt.
+/// - Open Wallet by Address: connects a contract without a passkey.
 /// - Pending Deployment actions: retry or delete stored pending credentials.
 ///
 /// All SDK interactions go through `ConnectionOperationsType` so unit tests can
@@ -215,69 +214,68 @@ public final class WalletConnectionFlow {
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Auto Connect
+    // MARK: - Restore at app start
     // -------------------------------------------------------------------------
 
-    /// Connects using Auto Connect: restores a saved session if available, or
-    /// triggers WebAuthn authentication and resolves the contract via the indexer.
+    /// Reconnects the saved session without a passkey prompt.
+    ///
+    /// Sets ``DemoState/isRestoringSession`` before it returns and clears it when
+    /// the restore ends. The restore runs in a task of its own, so leaving the
+    /// screen that started it does not cancel it. A restored wallet is shown with
+    /// its balances; without a session nothing is logged; an error is logged
+    /// once and leaves the app disconnected.
+    @discardableResult
+    public func restoreSavedSession() -> Task<Void, Never> {
+        demoState.setRestoringSession(true)
+        return Task {
+            defer { demoState.setRestoringSession(false) }
+            do {
+                _ = try await connect(options: WalletConnectOptions()) {}
+            } catch {
+                activityLog.error("Session restore failed: \(ActivityLogState.redact(actionableMessage(for: error)))")
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: - Connect with Passkey
+    // -------------------------------------------------------------------------
+
+    /// Restores a saved session if available, otherwise prompts for a passkey and
+    /// connects the wallet it created or the wallet this device approved it for.
     ///
     /// - Returns: `ConnectionResult.connected` or `.ambiguous`, or `nil` when
     ///   no wallet was found despite prompting.
     /// - Throws: Any error thrown by the SDK. Check `isUserCancellation(_:)` to
     ///   distinguish user-initiated cancellations from hard errors.
-    public func autoConnect() async throws -> ConnectionResult? {
+    public func connectWithPasskey() async throws -> ConnectionResult? {
         try await connect(options: WalletConnectOptions(prompt: true)) {
             activityLog.info("No wallet session found.")
         }
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Connect via Indexer
+    // MARK: - Open Wallet by Address
     // -------------------------------------------------------------------------
 
-    /// Connects using the two-step indexer flow.
+    /// Connects to the contract at `contractAddress` without a passkey, then
+    /// refreshes its balances.
     ///
-    /// Workflow:
-    /// 1. `authenticatePasskey()` — triggers WebAuthn; returns the credential.
-    /// 2. `connectWallet(credentialId:)` — indexer resolves the contract.
-    ///
-    /// - Returns: `ConnectionResult.connected` or `.ambiguous`, or `nil` when
-    ///   the indexer finds no contract for the credential.
-    /// - Throws: Any error from the WebAuthn ceremony or network call.
-    public func connectViaIndexer() async throws -> ConnectionResult? {
-        let credential = try await operations.authenticatePasskey()
-        let safeCredId = ActivityLogState.redactCredentialId(credential.credentialId)
-        activityLog.success("Authenticated with credential: \(safeCredId)")
-        activityLog.info("Looking up contract for credential...")
-
-        return try await connect(options: WalletConnectOptions(credentialId: credential.credentialId)) {
-            activityLog.error("No contract found for this credential.")
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // MARK: - Connect with Address
-    // -------------------------------------------------------------------------
-
-    /// Connects to a known contract address using any registered passkey.
-    ///
-    /// Workflow:
-    /// 1. `authenticatePasskey()` — triggers WebAuthn; returns the credential.
-    /// 2. `connectWallet(credentialId:contractId:)` — direct connect, no indexer.
+    /// The SDK checks only that a contract with accepted code exists there; every
+    /// action afterwards signs through the signers chosen in the signer picker.
+    /// The kit's event listener logs the connection.
     ///
     /// - Parameter contractAddress: The C-address of the smart account contract.
-    /// - Returns: `ConnectionResult.connected` on success, or `nil` when the
-    ///   connect call returns no result.
-    /// - Throws: Any error from the WebAuthn ceremony or network call.
-    public func connectWithAddress(contractAddress: String) async throws -> ConnectionResult? {
-        let credential = try await operations.authenticatePasskey()
-        let safeCredId = ActivityLogState.redactCredentialId(credential.credentialId)
-        activityLog.success("Authenticated with credential: \(safeCredId)")
-
-        return try await finalizeAmbiguous(
-            credentialId: credential.credentialId,
-            contractAddress: contractAddress
-        )
+    /// - Returns: The connected contract.
+    /// - Throws: Any SDK error; `DemoState` is reconciled first.
+    public func openWalletByAddress(contractAddress: String) async throws -> String {
+        try await demoState.connectionFlowLock.withLock {
+            let contractId = try await demoState.reconcilingConnection(read: readConnection) {
+                try await operations.connectToContract(contractId: contractAddress)
+            }
+            try await mainScreenFlow.updateBalances()
+            return contractId
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -429,7 +427,7 @@ struct NilConnectionOperations: ConnectionOperationsType {
         throw PlainError.kitNotInitialized
     }
 
-    func authenticatePasskey() async throws -> PasskeyCredential {
+    func connectToContract(contractId: String) async throws -> String {
         throw PlainError.kitNotInitialized
     }
 

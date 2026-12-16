@@ -46,16 +46,24 @@ struct RootView: View {
     /// drive the sidebar selection.
     @ObservedObject var navigationIntent: NavigationIntent
 
+    @EnvironmentObject private var demoState: DemoState
+    @EnvironmentObject private var activityLog: ActivityLogState
+
     var body: some View {
         NavigationSplitView {
             List(selection: $navigationIntent.selectedRoute) {
                 Section("Wallet") {
                     Label("Dashboard", systemImage: "house")
                         .tag(Route.main)
+                    // Unselectable while the saved session is restored.
                     Label("Create Wallet", systemImage: "plus.circle")
                         .tag(Route.walletCreation)
+                        .disabled(demoState.isRestoringSession)
+                        .selectionDisabled(demoState.isRestoringSession)
                     Label("Connect Wallet", systemImage: "link")
                         .tag(Route.walletConnection)
+                        .disabled(demoState.isRestoringSession)
+                        .selectionDisabled(demoState.isRestoringSession)
                 }
 
                 Section("Operations") {
@@ -83,6 +91,15 @@ struct RootView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
         } detail: {
             detail(for: navigationIntent.selectedRoute)
+        }
+        // The app start runs here, above navigation, whichever destination shows
+        // first; a second window joins the running start.
+        .task {
+            await MainScreenFlow(
+                demoState: demoState,
+                activityLog: activityLog,
+                demoTokenService: makeDemoTokenService(activityLog: activityLog)
+            ).start()
         }
     }
 

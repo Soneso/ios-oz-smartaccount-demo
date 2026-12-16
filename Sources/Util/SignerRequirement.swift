@@ -241,6 +241,10 @@ public enum AuthorizedSubmission<Value: Sendable>: Sendable {
 
     /// Another submission of the same flow was still in progress; nothing was submitted.
     case inProgress
+
+    /// The account has no signers to choose and no passkey is connected; nothing
+    /// was submitted. `message` names the action and is safe to display.
+    case needsPasskey(message: String)
 }
 
 public extension SignerRequirements {
@@ -251,8 +255,17 @@ public extension SignerRequirements {
     ///
     /// Every submit entry point calls this first and submits only on
     /// `.submitted`, so nothing reaches the SDK while the load is pending,
-    /// after it failed, or after the picker was dismissed.
+    /// after it failed, or after the picker was dismissed. Without a connected
+    /// passkey an empty signer list ends with `.needsPasskey`, because the SDK
+    /// refuses a submission without a passkey or chosen signers.
+    ///
+    /// - Parameters:
+    ///   - action: Names the operation in the `.needsPasskey` message, such as
+    ///     `Transferring`.
+    ///   - hasConnectedPasskey: Whether a passkey is connected.
     static func authorize(
+        action: String,
+        hasConnectedPasskey: Bool,
         load: () async -> SignerLoadResult,
         needsPicker: (SignerLoad) -> Bool,
         pick: (SignerLoad) async -> PickedSigners?
@@ -261,6 +274,9 @@ public extension SignerRequirements {
         case .failed(let message):
             return .failed(message: message)
         case .loaded(let signerLoad):
+            if signerLoad.signers.isEmpty && !hasConnectedPasskey {
+                return .needsPasskey(message: needsPasskeyMessage(action))
+            }
             let requirement = signerLoad.requirement
             guard needsPicker(signerLoad) else {
                 return .submitted(AuthorizedSigners(picked: .connectedPasskey, requirement: requirement))
@@ -268,6 +284,11 @@ public extension SignerRequirements {
             guard let picked = await pick(signerLoad) else { return .cancelled }
             return .submitted(AuthorizedSigners(picked: picked, requirement: requirement))
         }
+    }
+
+    /// The message of an action that needs a connection with a passkey.
+    nonisolated static func needsPasskeyMessage(_ action: String) -> String {
+        "\(action) needs a connection with a passkey."
     }
 
     /// Whether an operation needs the signer picker for `signerLoad`: always,
@@ -298,6 +319,8 @@ extension AuthorizedSubmission where Value == AuthorizedSigners {
             return .failed(message: message)
         case .inProgress:
             return .inProgress
+        case .needsPasskey(let message):
+            return .needsPasskey(message: message)
         }
     }
 }

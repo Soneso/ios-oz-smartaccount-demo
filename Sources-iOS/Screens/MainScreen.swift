@@ -17,8 +17,9 @@ import SwiftUI
 /// from Pending Deployments on the Connect Wallet screen.
 ///
 /// - **Not Connected:** Shows a "No wallet connected" placeholder with
-///   "Create Wallet" and "Connect Wallet" primary call-to-action buttons.
-///   Balance, activity log, and navigation are hidden.
+///   "Create Wallet" and "Connect Wallet" primary call-to-action buttons,
+///   disabled while the saved session is restored. Balance, activity log,
+///   and navigation are hidden.
 ///
 /// - **Connected:** Shows `WalletStatusCard` with contract address,
 ///   credential ID, balance row, feature navigation grid, and the "Disconnect"
@@ -29,8 +30,9 @@ import SwiftUI
 /// only into the flow.
 ///
 /// Kit initialisation:
-/// `flow.initializeKit()` is called from a `.task` modifier once on appear.
-/// The flow guards re-entrancy internally so the kit is never built twice.
+/// `RootView` starts the kit and the saved-session restore through
+/// `MainScreenFlow.start()`; this screen refreshes the balances once the kit
+/// exists.
 ///
 /// Snackbar:
 /// A single `SnackbarMessage?` state drives a `.snackbar()` overlay on the
@@ -102,9 +104,6 @@ struct MainScreen: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .task {
-            await resolvedFlow().initializeKit()
-        }
         .task(id: demoState.contractId) {
             await InboxBadgePoller(demoState: demoState, activityLog: activityLog).run()
         }
@@ -150,6 +149,7 @@ struct MainScreen: View {
                 style: .primary,
                 route: .walletCreation
             )
+            .disabled(demoState.isRestoringSession)
             .listRowInsets(Self.fullBleedRowInsets)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -164,6 +164,7 @@ struct MainScreen: View {
                 style: .outlinedNeutral,
                 route: .walletConnection
             )
+            .disabled(demoState.isRestoringSession)
             .listRowInsets(Self.fullBleedRowInsets)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)

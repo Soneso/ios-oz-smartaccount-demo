@@ -191,33 +191,23 @@ struct PendingCredentialCardFlowTests {
 struct WalletConnectionKitNilTests {
 
     // When kit is nil, NilConnectionOperations always throws
-    @Test("Kit nil — autoConnect throws immediately")
+    @Test("Kit nil — connectWithPasskey throws immediately")
     @MainActor
-    func kitNilAutoConnectThrows() async {
+    func kitNilPasskeyConnectThrows() async {
         let flow = makeKitlessFlow()
 
         await #expect(throws: (any Error).self) {
-            _ = try await flow.autoConnect()
+            _ = try await flow.connectWithPasskey()
         }
     }
 
-    @Test("Kit nil — connectViaIndexer throws immediately")
+    @Test("Kit nil — openWalletByAddress throws immediately")
     @MainActor
-    func kitNilIndexerThrows() async {
+    func kitNilOpenByAddressThrows() async {
         let flow = makeKitlessFlow()
 
         await #expect(throws: (any Error).self) {
-            _ = try await flow.connectViaIndexer()
-        }
-    }
-
-    @Test("Kit nil — connectWithAddress throws immediately")
-    @MainActor
-    func kitNilAddressThrows() async {
-        let flow = makeKitlessFlow()
-
-        await #expect(throws: (any Error).self) {
-            _ = try await flow.connectWithAddress(
+            _ = try await flow.openWalletByAddress(
                 contractAddress: WalletConnectionFixtures.contractId
             )
         }

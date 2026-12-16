@@ -33,8 +33,9 @@ import SwiftUI
 /// only into the flow.
 ///
 /// Kit initialisation:
-/// `flow.initializeKit()` is called from a `.task` modifier once on appear.
-/// The flow guards re-entrancy internally.
+/// `RootView` starts the kit and the saved-session restore through
+/// `MainScreenFlow.start()`; this screen refreshes the balances once the kit
+/// exists.
 ///
 /// Snackbar:
 /// A single `SnackbarMessage?` state drives a `.snackbar()` overlay on the
@@ -93,9 +94,6 @@ struct MainScreen: View {
                     InboxBellButton(onOpen: onOpenInbox)
                 }
             }
-        }
-        .task {
-            await resolvedFlow().initializeKit()
         }
         .task(id: demoState.contractId) {
             await InboxBadgePoller(demoState: demoState, activityLog: activityLog).run()
