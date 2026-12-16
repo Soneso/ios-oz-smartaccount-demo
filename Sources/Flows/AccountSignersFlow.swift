@@ -30,9 +30,18 @@ public struct SignerEntry: Sendable {
     /// returned by `OZContextRuleManager.listContextRules()`).
     public let contextRules: [OZParsedContextRule]
 
-    public init(signer: any OZSmartAccountSigner, contextRules: [OZParsedContextRule]) {
+    /// The passkey's credential ID when this device can be asked to let it
+    /// connect (``PasskeyConfirmation/confirmableCredentialId(for:)``), otherwise `nil`.
+    public let confirmableCredentialId: String?
+
+    public init(
+        signer: any OZSmartAccountSigner,
+        contextRules: [OZParsedContextRule],
+        confirmableCredentialId: String? = nil
+    ) {
         self.signer = signer
         self.contextRules = contextRules
+        self.confirmableCredentialId = confirmableCredentialId
     }
 }
 
@@ -40,13 +49,14 @@ public struct SignerEntry: Sendable {
 // MARK: - AccountSignersFlow
 // ============================================================================
 
-/// Business logic for the read-only "Account Signers" screen.
+/// Business logic for the "Account Signers" screen.
 ///
 /// Loads every on-chain context rule via `ContextRuleManagerType.listContextRules()`,
 /// flattens their signer lists, deduplicates by
 /// `OZSmartAccountBuilders.getSignerKey(signer:)`, and groups each unique
-/// signer with the rules that reference it. The screen presents a
-/// non-interactive list — there is no add, remove, or edit path from here.
+/// signer with the rules that reference it. There is no add, remove, or edit
+/// path from here; a passkey this device does not approve yet can be
+/// confirmed with ``confirmPasskey(credentialId:)``.
 ///
 /// Thread safety:
 /// `@MainActor` because it mutates `ActivityLogState`. All public methods are
@@ -66,6 +76,7 @@ public final class AccountSignersFlow {
     private let demoState: DemoState
     private let activityLog: ActivityLogState
     private let contextRuleManager: (any ContextRuleManagerType)?
+    private let passkeyConfirmation: PasskeyConfirmation?
 
     // -------------------------------------------------------------------------
     // MARK: - Re-entrancy guard
@@ -84,14 +95,18 @@ public final class AccountSignersFlow {
     ///   - activityLog: Shared activity log; receives one info entry per successful load.
     ///   - contextRuleManager: Adapter over `OZContextRuleManager`. `nil` causes
     ///     `loadAccountSigners()` to throw `SmartAccountWalletException.NotConnected`.
+    ///   - passkeyConfirmation: Decides which passkeys can be confirmed on this
+    ///     device and confirms them. `nil` offers no confirmation.
     public init(
         demoState: DemoState,
         activityLog: ActivityLogState,
-        contextRuleManager: (any ContextRuleManagerType)? = nil
+        contextRuleManager: (any ContextRuleManagerType)? = nil,
+        passkeyConfirmation: PasskeyConfirmation? = nil
     ) {
         self.demoState = demoState
         self.activityLog = activityLog
         self.contextRuleManager = contextRuleManager
+        self.passkeyConfirmation = passkeyConfirmation
     }
 
     // -------------------------------------------------------------------------
@@ -103,9 +118,12 @@ public final class AccountSignersFlow {
     /// `SignerEntry` per unique signer with the list of rules it appears in.
     ///
     /// - Returns: One `SignerEntry` per unique signer, ordered by first
-    ///   appearance across the rule list.
+    ///   appearance across the rule list, with
+    ///   ``SignerEntry/confirmableCredentialId`` set for each passkey this
+    ///   device can be asked to let connect.
     /// - Throws: `SmartAccountWalletException.NotConnected` when there is no connected
-    ///   wallet; the underlying SDK error when the rule fetch fails.
+    ///   wallet; the underlying SDK error when the rule fetch fails;
+    ///   `CancellationError` when the task is cancelled.
     public func loadAccountSigners() async throws -> [SignerEntry] {
         guard !isLoading else { return [] }
         guard demoState.isConnected, let manager = contextRuleManager else {
@@ -115,13 +133,34 @@ public final class AccountSignersFlow {
         defer { isLoading = false }
 
         let rules = try await manager.listContextRules()
-        let entries = aggregate(rules: rules)
+        var entries = aggregate(rules: rules)
+        if let passkeyConfirmation {
+            for index in entries.indices {
+                let entry = entries[index]
+                entries[index] = SignerEntry(
+                    signer: entry.signer,
+                    contextRules: entry.contextRules,
+                    confirmableCredentialId: try await passkeyConfirmation.confirmableCredentialId(for: entry.signer)
+                )
+            }
+        }
         let signerWord = entries.count == 1 ? "signer" : "signers"
         let ruleWord = rules.count == 1 ? "context rule" : "context rules"
         activityLog.info(
             "Loaded \(entries.count) unique \(signerWord) from \(rules.count) \(ruleWord)."
         )
         return entries
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: - Public: confirmPasskey
+    // -------------------------------------------------------------------------
+
+    /// Lets the passkey connect on this device; see
+    /// ``PasskeyConfirmation/confirm(credentialId:)``.
+    public func confirmPasskey(credentialId: String) async -> PasskeyConfirmationOutcome {
+        guard let passkeyConfirmation else { return .failed("No wallet connected.") }
+        return await passkeyConfirmation.confirm(credentialId: credentialId)
     }
 
     // -------------------------------------------------------------------------

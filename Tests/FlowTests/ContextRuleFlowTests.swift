@@ -3,6 +3,7 @@
 //
 // Copyright (c) 2026 Soneso. All rights reserved.
 
+// swiftlint:disable file_length
 import Foundation
 #if canImport(UIKit)
 @testable import SmartAccountDemoLib
@@ -447,5 +448,90 @@ struct ContextRuleFlowSpendingDecimalsTests {
                 forGuardedToken: Self.customToken
             )
         }
+    }
+}
+
+// ============================================================================
+// MARK: - Record cleanup after a rule removal
+// ============================================================================
+
+@Suite("ContextRuleFlow: Remove Rule record cleanup")
+@MainActor
+struct ContextRuleFlowRemoveCleanupTests {
+
+    let credentials = MockPasskeyCredentials()
+    let passkey = ContextRuleFixtures.makePasskeySigner(credId: PasskeyConfirmationFixtures.otherCredentialId)
+
+    private func remove(_ made: MadeContextRuleFlow) async throws -> String {
+        try await made.flow.removeContextRule(
+            ruleId: 2,
+            ruleName: "rule-2",
+            totalRuleCount: 2,
+            selectedSigners: [],
+            delegatedSecrets: [:],
+            ruleSigners: [passkey, ContextRuleFixtures.makeDelegatedSigner()]
+        )
+    }
+
+    @Test("A removed rule's passkey with a record for the connected wallet is deleted")
+    func deletesRecord() async throws {
+        let id = PasskeyConfirmationFixtures.otherCredentialId
+        credentials.records[id] = PasskeyConfirmationFixtures.record(credentialId: id)
+        let made = ContextRuleFixtures.makeFlow(credentials: credentials)
+        made.manager.removeResult = ContextRuleFixtures.successResult()
+
+        let hash = try await remove(made)
+
+        #expect(hash == ContextRuleFixtures.txHash)
+        #expect(credentials.deleteCalls == [id])
+        #expect(credentials.records[id] == nil)
+    }
+
+    @Test("A refused deletion keeps the record and logs the SDK message as info")
+    func refusedDeletion() async throws {
+        let id = PasskeyConfirmationFixtures.otherCredentialId
+        credentials.records[id] = PasskeyConfirmationFixtures.record(credentialId: id)
+        let refusal = SmartAccountCredentialException.invalid(reason: "Cannot delete a deployed credential.")
+        credentials.deleteError = refusal
+        let made = ContextRuleFixtures.makeFlow(credentials: credentials)
+        made.manager.removeResult = ContextRuleFixtures.successResult()
+
+        let hash = try await remove(made)
+
+        #expect(hash == ContextRuleFixtures.txHash)
+        #expect(credentials.records[id] != nil)
+        #expect(made.log.entries.contains { $0.level == .info && $0.message == refusal.message })
+    }
+
+    @Test("A failed sync check during the cleanup is logged as info only")
+    func failedSyncCheckIsInfoOnly() async throws {
+        let id = PasskeyConfirmationFixtures.otherCredentialId
+        credentials.records[id] = PasskeyConfirmationFixtures.record(credentialId: id)
+        credentials.deleteError = MockContextRuleNetworkError(detail: "rpc down")
+        let made = ContextRuleFixtures.makeFlow(credentials: credentials)
+        credentials.eventListener = MainScreenFlow.kitEventListener(
+            activityLog: made.log, cleanups: made.state.credentialCleanups
+        )
+        made.manager.removeResult = ContextRuleFixtures.successResult()
+
+        _ = try await remove(made)
+
+        let event = await PasskeyConfirmationFixtures.entry(withPrefix: "Credential sync failed", in: made.log)
+        #expect(event?.level == .info)
+        #expect(made.log.entries.contains { $0.level == .info && $0.message == "rpc down" })
+        #expect(!made.log.entries.contains { $0.level == .error })
+    }
+
+    @Test("A failed removal deletes no record")
+    func failedRemovalKeepsRecord() async throws {
+        let id = PasskeyConfirmationFixtures.otherCredentialId
+        credentials.records[id] = PasskeyConfirmationFixtures.record(credentialId: id)
+        let made = ContextRuleFixtures.makeFlow(credentials: credentials)
+        made.manager.removeResult = ContextRuleFixtures.failedResult()
+
+        await #expect(throws: ContextRuleFlowError.self) {
+            _ = try await remove(made)
+        }
+        #expect(credentials.deleteCalls.isEmpty)
     }
 }

@@ -41,10 +41,14 @@ struct EditFlowPair {
 enum EditFlowFixtures {
 
     /// Builds a fully-wired flow + mock manager pair for edit submissions.
-    static func makeFlow() -> EditFlowPair {
+    /// `credentials` wires a ``PasskeyConfirmation`` over the fake.
+    static func makeFlow(
+        state: DemoState = ContextRuleFixtures.connectedState(),
+        credentials: MockPasskeyCredentials? = nil,
+        ledger: MockLatestLedgerSource? = nil
+    ) -> EditFlowPair {
         let manager = MockContextRuleManagerFull()
         let executor = MockSmartAccountExecutor()
-        let state = ContextRuleFixtures.connectedState()
         let seam = DemoExternalSignersTestSupport.install(into: state)
         let log = ActivityLogState()
         let flow = ContextRuleFlow(
@@ -53,7 +57,11 @@ enum EditFlowFixtures {
             contextRuleManager: manager,
             smartAccountExecutor: executor,
             webAuthnVerifierAddress: BuilderFixtures.webauthnVerifier,
-            ed25519VerifierAddress: ContextRuleFixtures.verifier
+            ed25519VerifierAddress: ContextRuleFixtures.verifier,
+            ledgerSource: ledger,
+            passkeyConfirmation: credentials.map {
+                PasskeyConfirmationFixtures.make(state: state, log: log, credentials: $0)
+            }
         )
         return EditFlowPair(
             flow: flow,

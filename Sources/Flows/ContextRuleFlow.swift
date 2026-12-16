@@ -182,6 +182,7 @@ public final class ContextRuleFlow {
     internal let ledgerSource: (any LatestLedgerSource)?
     internal let rpcUrl: String?
     internal let tokenDecimalsResolver: (any TokenDecimalsResolverType)?
+    internal let passkeyConfirmation: PasskeyConfirmation?
 
     // -------------------------------------------------------------------------
     // MARK: - Re-entrancy guard
@@ -229,6 +230,9 @@ public final class ContextRuleFlow {
     ///     the token's own decimals. `nil` causes
     ///     ``resolveSpendingLimitDecimals(forGuardedToken:)`` to throw for any
     ///     non-native token.
+    ///   - passkeyConfirmation: Offers and performs the confirmation of an added
+    ///     passkey on this device and deletes the records of removed passkeys.
+    ///     `nil` skips both.
     public init(
         demoState: DemoState,
         activityLog: ActivityLogState,
@@ -239,7 +243,8 @@ public final class ContextRuleFlow {
         ed25519VerifierAddress: String? = nil,
         ledgerSource: (any LatestLedgerSource)? = nil,
         rpcUrl: String? = nil,
-        tokenDecimalsResolver: (any TokenDecimalsResolverType)? = nil
+        tokenDecimalsResolver: (any TokenDecimalsResolverType)? = nil,
+        passkeyConfirmation: PasskeyConfirmation? = nil
     ) {
         self.demoState = demoState
         self.activityLog = activityLog
@@ -251,6 +256,7 @@ public final class ContextRuleFlow {
         self.ledgerSource = ledgerSource
         self.rpcUrl = rpcUrl
         self.tokenDecimalsResolver = tokenDecimalsResolver
+        self.passkeyConfirmation = passkeyConfirmation
     }
 
     // -------------------------------------------------------------------------
@@ -331,8 +337,10 @@ public final class ContextRuleFlow {
     /// For multi-signer removal, registers any delegated keypairs in the external
     /// signer manager before invoking the SDK, then clears them afterward.
     ///
-    /// On success, logs the transaction hash. On failure, cleans up keypairs and
-    /// propagates the error.
+    /// On success, logs the transaction hash and deletes the record of each
+    /// passkey of `ruleSigners` whose record names the connected wallet (see
+    /// ``PasskeyConfirmation/deleteRecords(of:)``). On failure, cleans up
+    /// keypairs and propagates the error.
     ///
     /// - Parameters:
     ///   - ruleId: The rule to remove.
@@ -344,17 +352,21 @@ public final class ContextRuleFlow {
     ///   - delegatedSecrets: G-address → secret-key map for delegated signers.
     ///   - ed25519Secrets: Map of `Ed25519SecretKey` → 32 raw secret bytes for
     ///     any Ed25519 entries included in `selectedSigners`.
+    ///   - ruleSigners: The signers of the rule as the screen loaded it, read
+    ///     before the removal.
     /// - Returns: The confirmed transaction hash.
     /// - Throws: `ContextRuleFlowError.cannotRemoveLastRule` /
     ///   `ContextRuleFlowError.alreadyInProgress` /
-    ///   `ContextRuleFlowError.unsupportedSignerKind` / SDK errors.
+    ///   `ContextRuleFlowError.unsupportedSignerKind` / SDK errors /
+    ///   `CancellationError` when the task is cancelled during the record cleanup.
     public func removeContextRule(
         ruleId: UInt32,
         ruleName: String,
         totalRuleCount: Int,
         selectedSigners: [any OZSmartAccountSigner],
         delegatedSecrets: [String: String],
-        ed25519Secrets: [Ed25519SecretKey: Data] = [:]
+        ed25519Secrets: [Ed25519SecretKey: Data] = [:],
+        ruleSigners: [any OZSmartAccountSigner] = []
     ) async throws -> String {
         guard !isRemoving else {
             throw ContextRuleFlowError.alreadyInProgress
@@ -385,6 +397,7 @@ public final class ContextRuleFlow {
             throw ContextRuleFlowError.removeFailed(reason: msg)
         }
         activityLog.success("Rule #\(ruleId) removed. Hash: \(truncateAddress(hash, chars: 8))")
+        try await passkeyConfirmation?.deleteRecords(of: ruleSigners)
         return hash
     }
 

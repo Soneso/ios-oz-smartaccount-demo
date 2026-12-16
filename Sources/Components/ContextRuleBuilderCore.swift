@@ -102,6 +102,18 @@ public struct ContextRuleBuilderCore: View {
     @State internal var submissionResult: ContextRuleResult?
     @State internal var snackbarMessage: SnackbarMessage?
 
+    /// Passkeys the create form registered; the edit form tags them with
+    /// ``EditSignerEntry/isRegistered`` instead.
+    @State internal var registeredPasskeys: [ExternalSigner] = []
+
+    /// The result card's offers to let a passkey connect on this device; kept
+    /// across the reload that follows a partial edit.
+    @State internal var passkeyOffers: [PasskeyOfferState] = []
+
+    /// Presents a submitted edit and runs its follow-ups; invalidated when the
+    /// screen disappears or edits another rule.
+    @State internal var editFollowUps = EditFollowUps()
+
     // -------------------------------------------------------------------------
     // MARK: - Scroll-into-view state
     // -------------------------------------------------------------------------
@@ -227,6 +239,8 @@ public struct ContextRuleBuilderCore: View {
                     if flow == nil { _ = resolvedFlow() }
                 }
                 .task(id: editRuleId) { await loadRuleIfNeeded() }
+                .onChange(of: editRuleId) { _, _ in editFollowUps.invalidate() }
+                .onDisappear { editFollowUps.invalidate() }
                 .task(id: spendingLimitGuardedToken) { await resolveSpendingLimitDecimals() }
                 .signerPicker(createPicker) { request in signerPickerSheet(request) }
                 .signerPicker(editPicker) { request in editSignerPickerSheet(request) }
@@ -440,7 +454,8 @@ public struct ContextRuleBuilderCore: View {
                 signerEntries: signerEntries,
                 onAddEntry: { entry in appendSignerEntry(entry) },
                 onRemoveEntry: { index in removeSignerEntry(at: index) },
-                walletConnector: demoState.walletConnector
+                walletConnector: demoState.walletConnector,
+                onPasskeyRegistered: tagRegisteredPasskey
             )
         } else {
             ProgressView()
@@ -464,6 +479,11 @@ public struct ContextRuleBuilderCore: View {
             onRemoveEntry: { index in removePolicyEntry(at: index) },
             onUpdateEntry: { index, updated in updatePolicyEntry(at: index, with: updated) }
         )
+    }
+
+    /// Tags a passkey the create form registered, for the result card's offer.
+    private func tagRegisteredPasskey(_ signer: any SmartAccountSignerProtocol) {
+        if let passkey = signer as? ExternalSigner { registeredPasskeys.append(passkey) }
     }
 
     private var effectiveSigners: [any SmartAccountSignerProtocol] {

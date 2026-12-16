@@ -460,33 +460,41 @@ public final class MainScreenFlow {
     /// (credential IDs, session topics) are redacted via the log-entry helper
     /// methods on `ActivityLogState`.
     private func subscribeToKitEvents(kit: OZSmartAccountKit) {
-        _ = kit.events.addListener { [weak self] event in
-            guard let self else { return }
-            // Listener body is synchronous (non-async); dispatch to main actor
-            // explicitly so @Published properties are safe to read.
-            Task { @MainActor in
-                self.handleKitEvent(event)
-            }
-        }
+        _ = kit.events.addListener(
+            Self.kitEventListener(activityLog: activityLog, cleanups: demoState.credentialCleanups)
+        )
     }
 
-    /// Maps an `OZSmartAccountEvent` to an activity log entry.
+    /// The listener that pipes each kit event into `activityLog`.
     ///
     /// Credential IDs are truncated via `ActivityLogState.redactCredentialId`.
     /// Transaction hashes are allowed in full (they are public on-chain data).
     /// All other values are included without redaction unless they carry
     /// preimage-like content (which is never present in the event payloads
-    /// below).
-    private func handleKitEvent(_ event: OZSmartAccountEvent) {
-        let (level, message) = Self.describeKitEvent(event)
-        activityLog.addEntry(message, level: level)
+    /// below). Whether a sync failure comes from a record cleanup is read when
+    /// the event is emitted, while the cleanup still runs.
+    nonisolated static func kitEventListener(
+        activityLog: ActivityLogState,
+        cleanups: CredentialCleanupRegistry
+    ) -> OZSmartAccountEventListener {
+        return { event in
+            let duringCleanup = cleanups.isCleanupSyncFailure(event)
+            // Listener body is synchronous (non-async); dispatch to main actor
+            // explicitly so @Published properties are safe to read.
+            Task { @MainActor in
+                let (level, message) = describeKitEvent(event, duringCleanup: duringCleanup)
+                activityLog.addEntry(message, level: level)
+            }
+        }
     }
 
-    /// Converts an `OZSmartAccountEvent` to a `(LogLevel, String)` pair.
+    /// Converts an `OZSmartAccountEvent` to a `(LogLevel, String)` pair; a sync
+    /// failure of a record cleanup (`duringCleanup`) is info with the SDK's
+    /// message, any other one an error.
     ///
-    /// Extracted as a pure static function so `handleKitEvent` stays to 2 lines
-    /// and SwiftLint complexity/body-length limits are met without suppression.
-    private static func describeKitEvent(_ event: OZSmartAccountEvent) -> (LogLevel, String) {
+    /// Extracted as a pure static function so SwiftLint complexity/body-length
+    /// limits are met without suppression.
+    private static func describeKitEvent(_ event: OZSmartAccountEvent, duringCleanup: Bool) -> (LogLevel, String) {
         switch event {
         case .walletConnected(let contractId, let credentialId):
             let safeCredId = ActivityLogState.redactCredentialId(credentialId)
@@ -527,10 +535,23 @@ public final class MainScreenFlow {
             return (submitLevel, submitMsg)
 
         case .credentialSyncFailed(let credentialId, let error):
-            let safeCredId = ActivityLogState.redactCredentialId(credentialId)
-            return (.error,
-                    "Credential sync failed for \(safeCredId): \(actionableMessage(for: error))")
+            return describeSyncFailure(credentialId: credentialId, error: error, duringCleanup: duringCleanup)
         }
+    }
+
+    /// A sync failure of a record cleanup is info with the SDK's message; any
+    /// other one is an error with the demo's actionable message.
+    private static func describeSyncFailure(
+        credentialId: String,
+        error: Error,
+        duringCleanup: Bool
+    ) -> (LogLevel, String) {
+        let safeCredId = ActivityLogState.redactCredentialId(credentialId)
+        if duringCleanup {
+            let detail = ActivityLogState.redact(PasskeyConfirmation.sdkMessage(of: error))
+            return (.info, "Credential sync failed for \(safeCredId): \(detail)")
+        }
+        return (.error, "Credential sync failed for \(safeCredId): \(actionableMessage(for: error))")
     }
 
 }

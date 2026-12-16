@@ -80,21 +80,20 @@ public struct EditSignerEntry: Sendable {
     /// `true` when this entry was loaded from the existing on-chain rule.
     public let isOriginal: Bool
 
-    /// `true` when this is a freshly-registered passkey credential whose local
-    /// `pending` record should be promoted to a confirmed credential once the
-    /// on-chain `add_signer` succeeds.
-    public let isPending: Bool
+    /// `true` for a passkey the form registered in this edit session; once its
+    /// addition succeeds the result offers to let it connect on this device.
+    public let isRegistered: Bool
 
     public init(
         signer: any OZSmartAccountSigner,
         onChainId: UInt32?,
         isOriginal: Bool,
-        isPending: Bool = false
+        isRegistered: Bool = false
     ) {
         self.signer = signer
         self.onChainId = onChainId
         self.isOriginal = isOriginal
-        self.isPending = isPending
+        self.isRegistered = isRegistered
     }
 }
 
@@ -381,6 +380,13 @@ public struct ContextRuleEditResult: Sendable {
     /// Per-operation transaction hashes in execution order.
     public let transactionHashes: [String]
 
+    /// The passkeys the form registered whose addition succeeded.
+    public let registeredPasskeys: [OZExternalSigner]
+
+    /// Removed passkeys whose record this device deleted and that another
+    /// unexpired rule still holds, offered to connect on this device again.
+    public let removalOffers: [PasskeyConfirmationOffer]
+
     public init(
         success: Bool,
         completedOperations: Int,
@@ -389,7 +395,9 @@ public struct ContextRuleEditResult: Sendable {
         authGuardMessage: String?,
         error: String?,
         failedStep: String?,
-        transactionHashes: [String] = []
+        transactionHashes: [String] = [],
+        registeredPasskeys: [OZExternalSigner] = [],
+        removalOffers: [PasskeyConfirmationOffer] = []
     ) {
         self.success = success
         self.completedOperations = completedOperations
@@ -399,5 +407,44 @@ public struct ContextRuleEditResult: Sendable {
         self.error = error
         self.failedStep = failedStep
         self.transactionHashes = transactionHashes
+        self.registeredPasskeys = registeredPasskeys
+        self.removalOffers = removalOffers
     }
+
+    /// Returns a copy of the result carrying the supplied passkey follow-ups.
+    public func with(
+        registeredPasskeys: [OZExternalSigner],
+        removalOffers: [PasskeyConfirmationOffer]
+    ) -> Self {
+        Self(
+            success: success,
+            completedOperations: completedOperations,
+            totalOperations: totalOperations,
+            partialDueToAuthGuard: partialDueToAuthGuard,
+            authGuardMessage: authGuardMessage,
+            error: error,
+            failedStep: failedStep,
+            transactionHashes: transactionHashes,
+            registeredPasskeys: registeredPasskeys,
+            removalOffers: removalOffers
+        )
+    }
+}
+
+// ============================================================================
+// MARK: - ContextRuleEditFollowUpsCancelled
+// ============================================================================
+
+/// Thrown by ``ContextRuleFlow/submitContextRuleEdits(diff:selectedSigners:reauthorization:onProgress:)``
+/// when the task is cancelled during the passkey follow-ups that run after
+/// the edit's transactions.
+public struct ContextRuleEditFollowUpsCancelled: Error, Sendable {
+
+    /// The result of the submitted transactions, with the registered passkeys
+    /// and the removal offers gathered before the cancellation.
+    public let result: ContextRuleEditResult
+
+    /// Passkeys whose record was deleted and whose offer check had not ended;
+    /// ``ContextRuleFlow/removalOffers(forDeleted:editedRuleId:)`` completes it.
+    public let pendingOfferChecks: [OZExternalSigner]
 }

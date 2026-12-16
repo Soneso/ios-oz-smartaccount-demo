@@ -3,6 +3,7 @@
 //
 // Copyright (c) 2026 Soneso. All rights reserved.
 
+// swiftlint:disable file_length
 import Foundation
 #if canImport(UIKit)
 @testable import SmartAccountDemoLib
@@ -449,5 +450,70 @@ struct AddContextRuleTests {
                 delegatedSecrets: [:]
             )
         }
+    }
+}
+
+// ============================================================================
+// MARK: - Registered passkeys of a new rule
+// ============================================================================
+
+@Suite("ContextRuleFlow: addContextRule registered passkeys")
+@MainActor
+struct AddContextRuleRegisteredPasskeysTests {
+
+    let registered = BuilderFixtures.passkeySigner(credId: "cmVnaXN0ZXJlZA")
+    let reused = BuilderFixtures.passkeySigner(credId: "cmV1c2Vk")
+
+    private func add(
+        _ made: MadeBuilderFlow,
+        signers: [any OZSmartAccountSigner],
+        registeredPasskeys: [OZExternalSigner]
+    ) async throws -> ContextRuleResult {
+        try await made.flow.addContextRule(
+            contextType: .defaultRule,
+            name: "Rule",
+            validUntil: nil,
+            signers: signers,
+            policies: [],
+            selectedSigners: [],
+            delegatedSecrets: [:],
+            registeredPasskeys: registeredPasskeys
+        )
+    }
+
+    @Test("A created rule returns the registered passkeys it holds, not reused ones or unstaged ones")
+    func successReturnsStagedRegisteredPasskeys() async throws {
+        let made = BuilderFixtures.makeFlow()
+        made.manager.addResult = BuilderFixtures.successTx()
+        let unstaged = BuilderFixtures.passkeySigner(credId: "dW5zdGFnZWQ")
+
+        let result = try await add(made, signers: [reused, registered], registeredPasskeys: [registered, unstaged])
+
+        #expect(result.registeredPasskeys == [registered])
+    }
+
+    @Test("A failed creation returns no registered passkeys")
+    func failureReturnsNone() async throws {
+        let made = BuilderFixtures.makeFlow()
+        made.manager.addResult = BuilderFixtures.failedTx()
+
+        let result = try await add(made, signers: [registered], registeredPasskeys: [registered])
+
+        #expect(!result.success)
+        #expect(result.registeredPasskeys.isEmpty)
+    }
+
+    @Test("The result card offers only registered passkeys this device does not approve yet")
+    func registrationOffersFilterApproved() async throws {
+        let credentials = MockPasskeyCredentials(webAuthnVerifierAddress: BuilderFixtures.webauthnVerifier)
+        let approvedId = PasskeyConfirmationFixtures.credentialId(of: reused)
+        credentials.records[approvedId] = PasskeyConfirmationFixtures.record(credentialId: approvedId)
+        let made = BuilderFixtures.makeFlow(credentials: credentials)
+
+        let offers = try await made.flow.registrationOffers(for: [registered, reused])
+
+        let registeredId = PasskeyConfirmationFixtures.credentialId(of: registered)
+        #expect(offers == [PasskeyConfirmationOffer(credentialId: registeredId)])
+        #expect(credentials.confirmCalls.isEmpty)
     }
 }

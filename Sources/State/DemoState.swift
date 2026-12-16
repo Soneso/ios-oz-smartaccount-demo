@@ -79,6 +79,10 @@ public final class DemoState: ObservableObject {
     /// requires platform providers that must already be injected.
     @Published public private(set) var kit: OZSmartAccountKit?
 
+    /// The credentials whose record deletion after a removal is running; the
+    /// kit's event listener reads it to log their sync failures as info.
+    nonisolated public let credentialCleanups = CredentialCleanupRegistry()
+
     // -------------------------------------------------------------------------
     // MARK: - Platform Providers
     // -------------------------------------------------------------------------

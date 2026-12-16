@@ -93,6 +93,8 @@ public struct SignerManagementSection: View {
     /// excludes Reown) and on macOS (`NoOpWalletConnector` is supplied by the
     /// macOS app shell); the import button is hidden in both cases.
     internal let walletConnector: (any WalletConnector)?
+    /// Called in create mode with each passkey the section registers and stages.
+    internal let onPasskeyRegistered: ((any SmartAccountSignerProtocol) -> Void)?
 
     @Binding internal var fieldErrors: [String: String]
     @Binding internal var signers: [any SmartAccountSignerProtocol]
@@ -129,7 +131,8 @@ public struct SignerManagementSection: View {
         signerEntries: [EditSignerEntry] = [],
         onAddEntry: ((EditSignerEntry) -> Void)? = nil,
         onRemoveEntry: ((Int) -> Void)? = nil,
-        walletConnector: (any WalletConnector)? = nil
+        walletConnector: (any WalletConnector)? = nil,
+        onPasskeyRegistered: ((any SmartAccountSignerProtocol) -> Void)? = nil
     ) {
         self._signers = signers
         self._signerWeights = signerWeights
@@ -144,6 +147,7 @@ public struct SignerManagementSection: View {
         self.onAddEntry = onAddEntry
         self.onRemoveEntry = onRemoveEntry
         self.walletConnector = walletConnector
+        self.onPasskeyRegistered = onPasskeyRegistered
     }
 
     // -------------------------------------------------------------------------

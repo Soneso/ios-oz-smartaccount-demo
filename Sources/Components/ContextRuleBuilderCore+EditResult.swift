@@ -47,6 +47,7 @@ extension ContextRuleBuilderCore {
                 )
             )
             .id(Self.editResultCardAnchor)
+            passkeyOffersRows
             if terminal && style.isFull {
                 doneButton
                     .listRowInsets(EdgeInsets(
@@ -56,6 +57,29 @@ extension ContextRuleBuilderCore {
                         trailing: ContextRuleBuilderCore.actionRowHorizontalPadding
                     ))
             }
+        }
+    }
+
+    /// Shows the result of the submitted edit and runs its follow-ups through
+    /// ``editFollowUps``: offers found later join the rows shown, so a row the
+    /// user confirmed meanwhile stays gone.
+    @MainActor
+    internal func presentEditResult(
+        _ result: ContextRuleEditResult,
+        pendingOfferChecks: [ExternalSigner],
+        token: Int,
+        flow: ContextRuleFlow,
+        ruleId: UInt32
+    ) async {
+        await editFollowUps.present(
+            result, pendingOfferChecks: pendingOfferChecks, token: token, flow: flow, ruleId: ruleId
+        ) { shown, offers in
+            passkeyOffers = offers.map { PasskeyOfferState(offer: $0) }
+            editResult = shown
+        } addOffers: { offers in
+            passkeyOffers = passkeyOffers.addingNew(offers)
+        } reload: {
+            try? await populateEditState(ruleId: ruleId)
         }
     }
 

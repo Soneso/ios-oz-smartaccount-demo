@@ -121,8 +121,11 @@ extension ContextRuleBuilderCore {
                 policies: flowPolicies,
                 selectedSigners: chosen,
                 delegatedSecrets: delegatedSecrets,
-                ed25519Secrets: ed25519Secrets
+                ed25519Secrets: ed25519Secrets,
+                registeredPasskeys: registeredPasskeys
             )
+            let offers = (try? await resolvedFlow().registrationOffers(for: result.registeredPasskeys)) ?? []
+            passkeyOffers = offers.map { PasskeyOfferState(offer: $0) }
             submissionResult = result
         } catch {
             handleSubmissionError(error)

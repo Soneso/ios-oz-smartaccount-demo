@@ -28,6 +28,7 @@ extension ContextRuleBuilderCore {
             .padding(.vertical, Self.successRowPadding)
             .accessibilityElement(children: .contain)
             .modifier(AccessibilityAnnouncementModifier(text: "Context rule created successfully"))
+            passkeyOffersRows
             goBackButton
                 .listRowInsets(EdgeInsets(
                     top: ContextRuleBuilderCore.actionRowVerticalPadding,
@@ -92,6 +93,14 @@ extension ContextRuleBuilderCore {
             .accessibilityElement(children: .contain)
             .modifier(AccessibilityAnnouncementModifier(text: announcement))
             .id(Self.failureCardAnchor)
+        }
+    }
+
+    /// The result card's offers to let a registered or still-held passkey
+    /// connect on this device.
+    internal var passkeyOffersRows: some View {
+        PasskeyConfirmationOffersView(offers: $passkeyOffers) { credentialId in
+            await resolvedFlow().confirmPasskey(credentialId: credentialId)
         }
     }
 

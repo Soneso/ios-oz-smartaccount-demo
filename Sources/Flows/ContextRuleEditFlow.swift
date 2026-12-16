@@ -136,12 +136,11 @@ public extension ContextRuleFlow {
     ///
     /// Each step runs in sequence: name update → signer adds → signer removes →
     /// auth-context guard → policy removes → policy updates → policy adds →
-    /// expiry update → pending-credential cleanup. Each step is its own Stellar
-    /// transaction. The progress callback fires with the verbatim step label
-    /// before each step starts; the UI updates a live-region label from the
-    /// callback. On step failure the run stops and returns a failure result
-    /// carrying the failed step, completed-operation count, and any hashes
-    /// from successful prior steps.
+    /// expiry update. Each step is its own Stellar transaction. The progress
+    /// callback fires with the verbatim step label before each step starts; the
+    /// UI updates a live-region label from the callback. On step failure the
+    /// run stops and returns a failure result carrying the failed step,
+    /// completed-operation count, and any hashes from successful prior steps.
     ///
     /// **Auth-context guard:** if the diff added new signers AND has pending
     /// policy or expiry changes, the policy/expiry updates are deliberately
@@ -151,6 +150,14 @@ public extension ContextRuleFlow {
     /// the blue "Partial Update" card and the user can re-submit after the
     /// reload.
     ///
+    /// **Passkey follow-ups:** on every return after the run started, the
+    /// result carries the registered passkeys (``EditSignerEntry/isRegistered``)
+    /// whose addition succeeded, and the records of passkeys whose removal
+    /// succeeded are deleted (``PasskeyConfirmation/deleteRecords(of:)``); a
+    /// deleted passkey that another unexpired rule still holds exactly once and
+    /// that meets ``PasskeyConfirmation/confirmableCredentialId(for:)`` becomes
+    /// a removal offer.
+    ///
     /// - Parameters:
     ///   - diff: The diff to execute. Caller should resolve expiry to an
     ///     absolute ledger via ``resolveEditDiffExpiry(_:)`` first.
@@ -159,6 +166,9 @@ public extension ContextRuleFlow {
     ///   - reauthorization: Renews the signers between transactions when the
     ///     requirement of the authorizing rule changed; `nil` keeps
     ///     `selectedSigners` for every transaction.
+    ///   - isCurrent: Whether the screen that submitted the edit still owns it;
+    ///     checked with the task's cancellation before every transaction, which
+    ///     a stale or cancelled edit does not send.
     ///   - onProgress: Callback fired with a verbatim step label before each
     ///     operation begins. The label format mirrors the inventory copy.
     /// - Returns: ``ContextRuleEditResult`` describing the outcome.
@@ -167,10 +177,15 @@ public extension ContextRuleFlow {
     ///   SDK errors are captured in the returned result rather than rethrown,
     ///   except cancellations which propagate so the caller can render
     ///   "Passkey authentication cancelled".
+    ///   ``ContextRuleEditFollowUpsCancelled`` when the task is cancelled during
+    ///   the passkey follow-ups; it carries the result of the submitted steps,
+    ///   the offers gathered so far and the deleted passkeys whose offer check
+    ///   had not ended.
     func submitContextRuleEdits(
         diff: ContextRuleEditDiff,
         selectedSigners: [OZSelectedSigner],
         reauthorization: EditReauthorization? = nil,
+        isCurrent: @escaping @MainActor () -> Bool = { true },
         onProgress: @MainActor @Sendable (String) -> Void
     ) async throws -> ContextRuleEditResult {
         guard !isEditing else {
@@ -180,7 +195,7 @@ public extension ContextRuleFlow {
             throw SmartAccountWalletException.NotConnected(message: "No wallet connected.")
         }
         isEditing = true
-        editSigning = EditSigning(signers: selectedSigners, reauthorization: reauthorization)
+        editSigning = EditSigning(signers: selectedSigners, reauthorization: reauthorization, isCurrent: isCurrent)
         defer {
             isEditing = false
             editSigning = nil
@@ -199,6 +214,28 @@ public extension ContextRuleFlow {
             )
         }
 
+        let changes = EditPasskeyChanges()
+        let result = await runEditSteps(diff: diff, manager: manager, changes: changes, onProgress: onProgress)
+        do {
+            try await collectRemovalOffers(afterRemoving: changes.removed, editedRuleId: diff.ruleId, into: changes)
+        } catch is CancellationError {
+            throw ContextRuleEditFollowUpsCancelled(
+                result: result.with(registeredPasskeys: changes.added, removalOffers: changes.offers),
+                pendingOfferChecks: changes.pendingOfferChecks
+            )
+        }
+        return result.with(registeredPasskeys: changes.added, removalOffers: changes.offers)
+    }
+
+    /// Runs the steps of ``submitContextRuleEdits(diff:selectedSigners:reauthorization:onProgress:)``
+    /// and records the passkey additions and signer removals that succeeded in
+    /// `changes`.
+    private func runEditSteps(
+        diff: ContextRuleEditDiff,
+        manager: any ContextRuleManagerFullType,
+        changes: EditPasskeyChanges,
+        onProgress: @MainActor @Sendable (String) -> Void
+    ) async -> ContextRuleEditResult {
         var completed = 0
         var hashes: [String] = []
         let total = diff.totalOperations
@@ -241,6 +278,9 @@ public extension ContextRuleFlow {
             case .ok(let hash):
                 completed += 1
                 if let hash { hashes.append(hash) }
+                if entry.isRegistered, let passkey = entry.signer as? OZExternalSigner {
+                    changes.added.append(passkey)
+                }
             case .failed(let result):
                 return result.toEditResult(
                     completed: completed, total: total, hashes: hashes
@@ -275,6 +315,7 @@ public extension ContextRuleFlow {
             case .ok(let hash):
                 completed += 1
                 if let hash { hashes.append(hash) }
+                changes.removed.append(entry.signer)
             case .failed(let result):
                 return result.toEditResult(
                     completed: completed, total: total, hashes: hashes
@@ -484,17 +525,38 @@ struct EditSigning {
     var requirementKeys: Set<String>?
     var submitted = 0
     let reauthorization: EditReauthorization?
+    /// Whether the screen that submitted the edit still owns it.
+    let isCurrent: @MainActor () -> Bool
 
-    init(signers: [OZSelectedSigner], reauthorization: EditReauthorization?) {
+    init(
+        signers: [OZSelectedSigner],
+        reauthorization: EditReauthorization?,
+        isCurrent: @escaping @MainActor () -> Bool
+    ) {
         self.signers = signers
         self.requirementKeys = Self.keys(of: reauthorization?.requirement)
         self.reauthorization = reauthorization
+        self.isCurrent = isCurrent
     }
 
     /// The signers a requirement names, as `uniqueKey` values; `nil` for no requirement.
     static func keys(of requirement: SignerRequirement?) -> Set<String>? {
         requirement.map { Set($0.signers.map(\.signer.uniqueKey)) }
     }
+}
+
+/// The passkey additions and signer removals of an edit that succeeded, and
+/// the removal offers gathered after them.
+@MainActor
+final class EditPasskeyChanges {
+    /// Registered passkeys whose addition succeeded.
+    var added: [OZExternalSigner] = []
+    /// Signers whose removal succeeded.
+    var removed: [any OZSmartAccountSigner] = []
+    /// Passkeys whose record was deleted and whose offer check has not ended.
+    var pendingOfferChecks: [OZExternalSigner] = []
+    /// Removal offers gathered so far.
+    var offers: [PasskeyConfirmationOffer] = []
 }
 
 /// What the next transaction of an edit signs with.

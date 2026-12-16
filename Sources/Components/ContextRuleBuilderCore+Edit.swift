@@ -36,10 +36,13 @@ extension ContextRuleBuilderCore {
     internal func populateEditState(ruleId: UInt32) async throws {
         let flow = resolvedFlow()
         let parsed = try await flow.loadParsedContextRule(ruleId: ruleId)
+        // A cancelled reload leaves the form as it is.
+        try Task.checkCancellation()
         applyParsedRuleScalars(parsed: parsed)
         applyParsedSigners(parsed: parsed)
         await applyParsedPolicies(parsed: parsed, flow: flow)
         await loadExistingOnChainSigners(flow: flow)
+        try Task.checkCancellation()
         activityLog.info(
             "Loaded rule #\(ruleId) for editing: " +
             "\(pluralize(signerEntries.count, "signer", "signers")), " +
@@ -118,6 +121,7 @@ extension ContextRuleBuilderCore {
             }
             loaded.append(entry)
         }
+        guard !Task.isCancelled else { return }
         policyEntries = loaded
         originalPolicyEntries = loaded
         policies = loaded.map(stagedPolicyForEntry)
@@ -177,6 +181,7 @@ extension ContextRuleBuilderCore {
     @MainActor
     private func loadExistingOnChainSigners(flow: ContextRuleFlow) async {
         let allRules = (try? await flow.listContextRules()) ?? []
+        guard !Task.isCancelled else { return }
         let allSigners = allRules.flatMap(\.signers)
         let unique = SmartAccountBuilders.collectUniqueSigners(signers: allSigners)
         allOnChainSigners = unique.filter { signer in

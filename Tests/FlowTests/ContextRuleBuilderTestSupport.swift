@@ -289,7 +289,8 @@ enum BuilderFixtures {
         provider: MockWebAuthnProvider = MockWebAuthnProvider(),
         state: DemoState? = nil,
         log: ActivityLogState? = nil,
-        verifierAddress: String = Self.webauthnVerifier
+        verifierAddress: String = Self.webauthnVerifier,
+        credentials: MockPasskeyCredentials? = nil
     ) -> MadeBuilderFlow {
         let st = state ?? ContextRuleFixtures.connectedState()
         let lg = log ?? ActivityLogState()
@@ -300,7 +301,10 @@ enum BuilderFixtures {
             contextRuleManager: manager,
             webAuthnProvider: provider,
             webAuthnVerifierAddress: verifierAddress,
-            ledgerSource: ledger
+            ledgerSource: ledger,
+            passkeyConfirmation: credentials.map {
+                PasskeyConfirmationFixtures.make(state: st, log: lg, credentials: $0)
+            }
         )
         return MadeBuilderFlow(
             flow: flow,

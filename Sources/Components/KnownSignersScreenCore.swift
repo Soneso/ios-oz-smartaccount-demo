@@ -18,10 +18,11 @@ import AppKit
 ///
 /// Reads every context rule from the connected smart account via
 /// `AccountSignersFlow`, deduplicates the union of their signers, and renders
-/// a non-interactive list grouped by unique signer. Each row stacks the
-/// signer-type badge, the full identifier line, and the per-rule chip group
-/// vertically so long passkey credential ids never get middle-truncated on
-/// narrow widths.
+/// a list grouped by unique signer. Each row stacks the signer-type badge, the
+/// full identifier line, and the per-rule chip group vertically so long
+/// passkey credential ids never get middle-truncated on narrow widths. A
+/// passkey this device does not approve yet gets a "Confirm on this device"
+/// button.
 ///
 /// Sections (top to bottom):
 /// - Description section explaining the screen's purpose.
@@ -331,8 +332,26 @@ public struct KnownSignersScreenCore: View {
                 .accessibilityLabel("Signer identifier: \(accessibilityIdentifier)")
 
             ruleMembershipChips(rules: entry.contextRules)
+
+            confirmButton(entry: entry, accessibilityIdentifier: accessibilityIdentifier)
         }
         .padding(.vertical, Self.signerRowVerticalPadding)
+    }
+
+    /// The "Confirm on this device" button of a passkey this device can be
+    /// asked to let connect; nothing for any other signer.
+    @ViewBuilder
+    private func confirmButton(entry: SignerEntry, accessibilityIdentifier: String) -> some View {
+        if let credentialId = entry.confirmableCredentialId {
+            LoadingButton(
+                "Confirm on this device",
+                loadingLabel: "Waiting for the passkey...",
+                style: .outlined
+            ) { @MainActor in
+                await confirmSigner(credentialId: credentialId)
+            }
+            .accessibilityLabel("Confirm passkey \(accessibilityIdentifier) on this device")
+        }
     }
 
     @ViewBuilder
@@ -420,6 +439,13 @@ public struct KnownSignersScreenCore: View {
             activityLog.error("Failed to load signers: \(redacted)")
         }
         isLoading = false
+    }
+
+    /// Lets the passkey connect on this device, then reloads the list so the
+    /// confirmed passkey loses its button. The flow logs the outcome.
+    private func confirmSigner(credentialId: String) async {
+        _ = await resolvedFlow().confirmPasskey(credentialId: credentialId)
+        await loadSigners()
     }
 
     // -------------------------------------------------------------------------

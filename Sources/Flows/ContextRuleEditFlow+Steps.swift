@@ -152,6 +152,7 @@ extension ContextRuleFlow {
                 activityLog.error("\(step) not submitted: \(reason)")
                 return .failed(EditStepFailure(step: step, error: reason))
             }
+            if let abandoned = abandonedStep(step) { return abandoned }
             let result = try await withReadableRuleErrors { try await body(signers) }
             if result.success {
                 editSigning?.submitted += 1
@@ -179,6 +180,21 @@ extension ContextRuleFlow {
         }
     }
 
+    /// The failure of `step` when the edit was abandoned before it, logged as
+    /// info; `nil` while the edit goes on.
+    private func abandonedStep(_ step: String) -> EditStepOutcome? {
+        guard editIsAbandoned else { return nil }
+        activityLog.info("\(step) not submitted: the edit was cancelled.")
+        return .failed(EditStepFailure(
+            step: step, error: "The edit was cancelled; the remaining changes were not submitted."
+        ))
+    }
+
+    /// Whether the edit in progress was cancelled or its screen no longer owns it.
+    private var editIsAbandoned: Bool {
+        Task.isCancelled || !(editSigning?.isCurrent() ?? true)
+    }
+
     /// The signers of the next transaction of the edit in progress. The first
     /// transaction signs with the signers the edit was authorized with. Before
     /// each later one the requirement of the authorizing rule is loaded again,
@@ -191,7 +207,10 @@ extension ContextRuleFlow {
         guard signing.submitted > 0, let reauthorization = signing.reauthorization else {
             return .sign(signing.signers)
         }
-        switch await loadSigners() {
+        let loaded = await loadSigners()
+        // An abandoned edit shows no picker; runStep stops it.
+        if editIsAbandoned { return .sign(signing.signers) }
+        switch loaded {
         case .failed(let message):
             return .stop(message)
         case .loaded(let load):

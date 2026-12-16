@@ -24,6 +24,10 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
     // List
     var listResult: [OZParsedContextRule] = []
     var listError: Error?
+    /// Thrown by the next list call only.
+    var nextListError: Error?
+    /// Awaited by the next list call only, before it returns.
+    var nextListGate: (@Sendable () async throws -> Void)?
     private(set) var listCallCount: Int = 0
 
     // Remove
@@ -50,6 +54,14 @@ final class MockContextRuleManagerFull: ContextRuleManagerFullType, @unchecked S
 
     func listContextRules() async throws -> [OZParsedContextRule] {
         listCallCount += 1
+        if let gate = nextListGate {
+            nextListGate = nil
+            try await gate()
+        }
+        if let error = nextListError {
+            nextListError = nil
+            throw error
+        }
         if let error = listError { throw error }
         return listResult
     }
@@ -466,7 +478,8 @@ enum ContextRuleFixtures {
         state: DemoState? = nil,
         log: ActivityLogState? = nil,
         tokenDecimalsResolver: (any TokenDecimalsResolverType)? = nil,
-        ledgerSource: (any LatestLedgerSource)? = nil
+        ledgerSource: (any LatestLedgerSource)? = nil,
+        credentials: MockPasskeyCredentials? = nil
     ) -> MadeContextRuleFlow {
         let st = state ?? connectedState()
         let lg = log ?? ActivityLogState()
@@ -476,7 +489,10 @@ enum ContextRuleFixtures {
             activityLog: lg,
             contextRuleManager: manager,
             ledgerSource: ledgerSource,
-            tokenDecimalsResolver: tokenDecimalsResolver
+            tokenDecimalsResolver: tokenDecimalsResolver,
+            passkeyConfirmation: credentials.map {
+                PasskeyConfirmationFixtures.make(state: st, log: lg, credentials: $0)
+            }
         )
         return MadeContextRuleFlow(
             flow: flow,
@@ -553,5 +569,174 @@ struct UnsupportedTestSigner: OZSmartAccountSigner, Sendable {
 
     func toScVal() throws -> SCValXDR {
         return .void
+    }
+}
+
+// ============================================================================
+// MARK: - MockPasskeyCredentials
+// ============================================================================
+
+/// In-memory `PasskeyCredentialsType`: records keyed by credential ID, a fixed
+/// deployer, and recorded confirmation and deletion calls. A confirmation
+/// saves `confirmResult` as the record and a deletion removes it. A deletion
+/// that fails with `deleteError` first emits `credentialSyncFailed` to
+/// `eventListener`, as the SDK's sync does when its check fails.
+final class MockPasskeyCredentials: PasskeyCredentialsType, @unchecked Sendable {
+
+    let webAuthnVerifierAddress: String
+    let networkPassphrase = Network.testnet.passphrase
+
+    var records: [String: OZStoredCredential] = [:]
+    var getError: Error?
+    var deployerAccountIdValue = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
+    var confirmResult: OZStoredCredential?
+    var confirmError: Error?
+    var deleteError: Error?
+    var eventListener: OZSmartAccountEventListener?
+    /// Awaited by the next record lookup only.
+    var lookupGate: (@Sendable () async throws -> Void)?
+    private(set) var lookupCount = 0
+    /// Awaited by the deletion of the keyed credential before it deletes.
+    var deleteGates: [String: @Sendable () async throws -> Void] = [:]
+    private(set) var confirmCalls: [String] = []
+    private(set) var deleteCalls: [String] = []
+
+    /// The default verifier is the one of `ContextRuleFixtures.makePasskeySigner`.
+    init(webAuthnVerifierAddress: String = "CAZJ3UVRY3R3S5C5BH32GMYBRSN23N75ZEEXEOLXOUUAHDFIMVP4AXUC") {
+        self.webAuthnVerifierAddress = webAuthnVerifierAddress
+    }
+
+    /// Checks for cancellation first, as the SDK's lookup does.
+    func getCredential(credentialId: String) async throws -> OZStoredCredential? {
+        try Task.checkCancellation()
+        lookupCount += 1
+        if let gate = lookupGate {
+            lookupGate = nil
+            try await gate()
+        }
+        if let getError { throw getError }
+        return records[credentialId]
+    }
+
+    func deployerAccountId() async throws -> String {
+        deployerAccountIdValue
+    }
+
+    func confirmPasskeySigner(credentialId: String) async throws -> OZStoredCredential {
+        confirmCalls.append(credentialId)
+        if let confirmError { throw confirmError }
+        guard let confirmResult else {
+            preconditionFailure("MockPasskeyCredentials: confirmResult not configured")
+        }
+        records[credentialId] = confirmResult
+        return confirmResult
+    }
+
+    func deleteCredential(credentialId: String) async throws {
+        deleteCalls.append(credentialId)
+        try await deleteGates[credentialId]?()
+        if let deleteError {
+            try eventListener?(.credentialSyncFailed(credentialId: credentialId, error: deleteError))
+            throw deleteError
+        }
+        records[credentialId] = nil
+    }
+}
+
+// ============================================================================
+// MARK: - PasskeyConfirmationFixtures
+// ============================================================================
+
+/// Builders for the passkey confirmation tests.
+@MainActor
+enum PasskeyConfirmationFixtures {
+
+    /// Base64url credential ID of a passkey that is neither connected nor creating.
+    static let otherCredentialId = "b3RoZXItcGFzc2tleQ"
+
+    /// A record of `credentialId` for wallet `contractId`.
+    static func record(
+        credentialId: String,
+        contractId: String = ContextRuleFixtures.contractId,
+        status: OZCredentialDeploymentStatus = .deployed,
+        birthWasmHash: String? = "aa",
+        contextRuleId: UInt32? = 2
+    ) -> OZStoredCredential {
+        OZStoredCredential(
+            credentialId: credentialId,
+            publicKey: Data(count: 65),
+            contractId: contractId,
+            deploymentStatus: status,
+            contextRuleId: contextRuleId,
+            birthWasmHash: birthWasmHash
+        )
+    }
+
+    /// The wallet `signer` creates with the fake's deployer and passphrase.
+    static func createdWallet(of signer: OZExternalSigner, credentials: MockPasskeyCredentials) throws -> String {
+        try SmartAccountUtils.deriveContractAddress(
+            credentialId: OZSmartAccountBuilders.getCredentialIdFromSigner(signer: signer) ?? Data(),
+            deployerPublicKey: credentials.deployerAccountIdValue,
+            networkPassphrase: credentials.networkPassphrase
+        )
+    }
+
+    /// The credential ID string the SDK helper reads from `signer`.
+    static func credentialId(of signer: OZExternalSigner) -> String {
+        OZSmartAccountBuilders.getCredentialIdStringFromSigner(signer: signer) ?? ""
+    }
+
+    /// Suspends ``wait()`` callers until ``open()``.
+    final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var opened = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if opened {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    waiters.append(continuation)
+                    lock.unlock()
+                }
+            }
+        }
+
+        func open() {
+            lock.lock()
+            opened = true
+            let resumed = waiters
+            waiters = []
+            lock.unlock()
+            resumed.forEach { $0.resume() }
+        }
+    }
+
+    /// Yields until `condition` holds or 1,000 yields passed.
+    static func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0..<1_000 where !condition() {
+            await Task.yield()
+        }
+    }
+
+    /// Waits until `log` holds an entry whose message has `prefix`; the kit
+    /// event listener writes its entries from a main-actor task.
+    static func entry(withPrefix prefix: String, in log: ActivityLogState) async -> LogEntry? {
+        for _ in 0..<100 {
+            if let entry = log.entries.first(where: { $0.message.hasPrefix(prefix) }) { return entry }
+            await Task.yield()
+        }
+        return nil
+    }
+
+    static func make(
+        state: DemoState,
+        log: ActivityLogState,
+        credentials: MockPasskeyCredentials
+    ) -> PasskeyConfirmation {
+        PasskeyConfirmation(demoState: state, activityLog: log, credentials: credentials)
     }
 }

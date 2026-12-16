@@ -28,7 +28,8 @@ public enum DemoFlowFactory {
 
     /// Creates a `ContextRuleFlow` wired for the listing screen.
     ///
-    /// Attaches the ledger source the signer requirement reads, and no
+    /// Attaches the ledger source the signer requirement reads and the passkey
+    /// confirmation whose record cleanup follows a removal, and no
     /// smart-account executor or WebAuthn provider: the listing screen only
     /// calls `listContextRules()` and `removeContextRule()`.
     @MainActor
@@ -43,7 +44,8 @@ public enum DemoFlowFactory {
             demoState: demoState,
             activityLog: activityLog,
             contextRuleManager: manager,
-            ledgerSource: makeLedgerSource(demoState: demoState)
+            ledgerSource: makeLedgerSource(demoState: demoState),
+            passkeyConfirmation: makePasskeyConfirmation(demoState: demoState, activityLog: activityLog)
         )
     }
 
@@ -86,7 +88,8 @@ public enum DemoFlowFactory {
             ed25519VerifierAddress: DemoConfig.ed25519VerifierAddress,
             ledgerSource: ledger,
             rpcUrl: demoState.kit?.config.rpcUrl,
-            tokenDecimalsResolver: decimalsResolver
+            tokenDecimalsResolver: decimalsResolver,
+            passkeyConfirmation: makePasskeyConfirmation(demoState: demoState, activityLog: activityLog)
         )
     }
 
@@ -167,7 +170,8 @@ public enum DemoFlowFactory {
         return AccountSignersFlow(
             demoState: demoState,
             activityLog: activityLog,
-            contextRuleManager: manager
+            contextRuleManager: manager,
+            passkeyConfirmation: makePasskeyConfirmation(demoState: demoState, activityLog: activityLog)
         )
     }
 
@@ -301,6 +305,27 @@ public enum DemoFlowFactory {
     @MainActor
     public static func makeLedgerSource(demoState: DemoState) -> SorobanLatestLedgerSource? {
         demoState.kit.map { SorobanLatestLedgerSource(rpcUrl: $0.config.rpcUrl) }
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: - Passkey confirmation
+    // -------------------------------------------------------------------------
+
+    /// Creates the ``PasskeyConfirmation`` over the kit's credentials.
+    ///
+    /// Returns `nil` when no kit is initialized.
+    @MainActor
+    public static func makePasskeyConfirmation(
+        demoState: DemoState,
+        activityLog: ActivityLogState
+    ) -> PasskeyConfirmation? {
+        demoState.kit.map {
+            PasskeyConfirmation(
+                demoState: demoState,
+                activityLog: activityLog,
+                credentials: PasskeyCredentialsAdapter(kit: $0)
+            )
+        }
     }
 
     // -------------------------------------------------------------------------

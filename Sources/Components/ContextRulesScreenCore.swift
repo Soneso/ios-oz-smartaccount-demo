@@ -466,7 +466,8 @@ public struct ContextRulesScreenCore: View {
                 totalRuleCount: rules.count,
                 selectedSigners: chosenSigners,
                 delegatedSecrets: delegatedSecrets,
-                ed25519Secrets: ed25519Secrets
+                ed25519Secrets: ed25519Secrets,
+                ruleSigners: rule.signers
             )
             rules = try await resolvedFlow().listContextRules()
         } catch {

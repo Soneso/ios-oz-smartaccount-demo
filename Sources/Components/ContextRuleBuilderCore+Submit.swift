@@ -3,6 +3,7 @@
 //
 // Copyright (c) 2026 Soneso. All rights reserved.
 
+// swiftlint:disable file_length
 import SwiftUI
 
 // ============================================================================
@@ -129,7 +130,8 @@ extension ContextRuleBuilderCore {
         fieldErrors = [:]
         errorMessage = nil
         submissionResult = nil
-        Task { await authorizeThenSubmit(editing: false) }
+        passkeyOffers = []
+        Task { await authorizeThenSubmit(editToken: nil) }
     }
 
     private func handleEditSubmitTap() {
@@ -143,6 +145,7 @@ extension ContextRuleBuilderCore {
         fieldErrors = [:]
         errorMessage = nil
         editResult = nil
+        passkeyOffers = []
 
         guard let diff = currentEditDiff, !diff.isEmpty else {
             errorMessage = "No changes to apply"
@@ -150,7 +153,10 @@ extension ContextRuleBuilderCore {
             return
         }
 
-        Task { await authorizeThenSubmit(editing: true) }
+        // Taken now: a dismissal while the change is authorized or prepared
+        // makes it stale.
+        let token = editFollowUps.token
+        editFollowUps.startSubmission { await authorizeThenSubmit(editToken: token) }
     }
 
     /// Submits the rule change through ``ContextRuleFlow/authorizeRuleChange(pick:submit:)``,
@@ -159,21 +165,29 @@ extension ContextRuleBuilderCore {
     /// an admin operation authorized by the wallet's signer set (the SDK
     /// selects the authorizing rule), not by the signers of the rule being
     /// changed, so the picker offers every signer of the account.
+    ///
+    /// - Parameter editToken: The ``EditFollowUps/token`` taken at an edit's
+    ///   submit tap; `nil` for a creation.
     @MainActor
-    private func authorizeThenSubmit(editing: Bool) async {
+    private func authorizeThenSubmit(editToken: Int?) async {
+        let editing = editToken != nil
         guard !isAuthorizing else { return }
         isAuthorizing = true
         defer { isAuthorizing = false }
         let outcome = await resolvedFlow().authorizeRuleChange(
-            pick: { load in await presentSignerPicker(load, editing: editing) },
+            pick: { load in
+                guard editToken.map(editFollowUps.isCurrent) ?? true else { return nil }
+                return await presentSignerPicker(load, editing: editing)
+            },
             submit: { authorized in
                 let picked = authorized.picked
-                if editing {
+                if let editToken {
                     await performEditSubmit(
                         chosenSigners: picked.chosen,
                         delegatedSecrets: picked.delegatedSecrets,
                         ed25519Secrets: picked.ed25519Secrets,
-                        requirement: authorized.requirement
+                        requirement: authorized.requirement,
+                        token: editToken
                     )
                 } else {
                     await performSubmit(
@@ -184,7 +198,7 @@ extension ContextRuleBuilderCore {
                 }
             }
         )
-        if case .failed(let message) = outcome {
+        if case .failed(let message) = outcome, editToken.map(editFollowUps.isCurrent) ?? true {
             errorMessage = "\(message) Submit again to retry."
             scrollTarget = Self.errorBannerAnchor
         }
@@ -241,9 +255,10 @@ extension ContextRuleBuilderCore {
         chosenSigners: [any SmartAccountSignerProtocol],
         delegatedSecrets: [String: String],
         ed25519Secrets: [Ed25519SecretKey: Data],
-        requirement: SignerRequirement?
+        requirement: SignerRequirement?,
+        token: Int
     ) async {
-        guard let editRuleId, !editSubmitting else { return }
+        guard editRuleId != nil, !editSubmitting, editFollowUps.isCurrent(token) else { return }
         editSubmitting = true
         isSubmitting = true
         editProgressMessage = ""
@@ -263,45 +278,54 @@ extension ContextRuleBuilderCore {
             ) {
                 await runEditSubmissionBody(
                     flow: flow,
-                    editRuleId: editRuleId,
                     chosenSigners: chosenSigners,
                     totalsHint: totalsHint,
-                    reauthorization: editReauthorization(flow: flow, requirement: requirement)
+                    reauthorization: editReauthorization(flow: flow, requirement: requirement),
+                    token: token
                 )
             }
-        } catch let MultiSignerRegistrationError.invalidDelegatedSigner(expected) {
-            editResult = makeEditFailureResult(
-                error: ContextRuleFlowError.invalidDelegatedSigner(expected),
-                failedStep: "Register delegated keypairs",
-                totalOperations: totalsHint
-            )
         } catch {
-            editResult = makeEditFailureResult(
-                error: error,
-                failedStep: "Register signers",
-                totalOperations: totalsHint
-            )
+            // A stale submission writes no result.
+            if editFollowUps.isCurrent(token) {
+                editResult = registrationFailureResult(error: error, totalOperations: totalsHint)
+            }
         }
         editSubmitting = false
         isSubmitting = false
     }
 
+    /// The result of a failed registration of the in-process signers.
+    @MainActor
+    private func registrationFailureResult(error: Error, totalOperations: Int) -> ContextRuleEditResult {
+        if case .invalidDelegatedSigner(let expected)? = error as? MultiSignerRegistrationError {
+            return makeEditFailureResult(
+                error: ContextRuleFlowError.invalidDelegatedSigner(expected),
+                failedStep: "Register delegated keypairs",
+                totalOperations: totalOperations
+            )
+        }
+        return makeEditFailureResult(error: error, failedStep: "Register signers", totalOperations: totalOperations)
+    }
+
     @MainActor
     private func runEditSubmissionBody(
         flow: ContextRuleFlow,
-        editRuleId: UInt32,
         chosenSigners: [any SmartAccountSignerProtocol],
         totalsHint: Int,
-        reauthorization: EditReauthorization
+        reauthorization: EditReauthorization,
+        token: Int
     ) async {
+        guard let editRuleId else { return }
         guard let selectedSigners = await resolveSelectedSigners(
             flow: flow,
             chosenSigners: chosenSigners,
-            totalsHint: totalsHint
+            totalsHint: totalsHint,
+            token: token
         ) else { return }
         guard let resolvedDiff = await resolveEditDiff(
             flow: flow,
-            ruleId: editRuleId
+            ruleId: editRuleId,
+            token: token
         ) else { return }
         logMultiSignerEdit(chosenSigners: chosenSigners, selectedSigners: selectedSigners)
         await runEditSubmission(
@@ -309,19 +333,22 @@ extension ContextRuleBuilderCore {
             diff: resolvedDiff,
             selectedSigners: selectedSigners,
             reauthorization: reauthorization,
-            ruleId: editRuleId
+            token: token
         )
     }
 
     @MainActor
     private func resolveEditDiff(
         flow: ContextRuleFlow,
-        ruleId: UInt32
+        ruleId: UInt32,
+        token: Int
     ) async -> ContextRuleEditDiff? {
         let baseDiff = computeEditDiff(ruleId: ruleId)
         do {
-            return try await flow.resolveEditDiffExpiry(baseDiff)
+            let resolved = try await flow.resolveEditDiffExpiry(baseDiff)
+            return editFollowUps.isCurrent(token) ? resolved : nil
         } catch {
+            guard editFollowUps.isCurrent(token) else { return nil }
             editResult = makeEditFailureResult(
                 error: error,
                 failedStep: "Resolve expiry",
@@ -347,14 +374,17 @@ extension ContextRuleBuilderCore {
     private func resolveSelectedSigners(
         flow: ContextRuleFlow,
         chosenSigners: [any SmartAccountSignerProtocol],
-        totalsHint: Int
+        totalsHint: Int,
+        token: Int
     ) async -> [SelectedSignerEntry]? {
         if chosenSigners.isEmpty {
             return []
         }
         do {
-            return try await flow.buildSelectedSigners(chosenSigners)
+            let selected = try await flow.buildSelectedSigners(chosenSigners)
+            return editFollowUps.isCurrent(token) ? selected : nil
         } catch {
+            guard editFollowUps.isCurrent(token) else { return nil }
             // `flow.buildSelectedSigners` already maps unsupported signer shapes
             // to `ContextRuleFlowError.unsupportedSignerKind`, so the error is
             // surfaced as-is.
@@ -373,22 +403,33 @@ extension ContextRuleBuilderCore {
         diff: ContextRuleEditDiff,
         selectedSigners: [SelectedSignerEntry],
         reauthorization: EditReauthorization,
-        ruleId: UInt32
+        token: Int
     ) async {
+        let ruleId = diff.ruleId
         do {
             let result = try await flow.submitContextRuleEdits(
                 diff: diff,
                 selectedSigners: selectedSigners,
-                reauthorization: reauthorization
-            ) { message in
-                editProgressMessage = message
-            }
-            editResult = result
-            if !(result.success && !result.partialDueToAuthGuard) {
-                try? await populateEditState(ruleId: ruleId)
-            }
-        } catch {
+                reauthorization: reauthorization,
+                isCurrent: { editFollowUps.isCurrent(token) },
+                onProgress: { message in
+                    if editFollowUps.isCurrent(token) { editProgressMessage = message }
+                }
+            )
+            await presentEditResult(result, pendingOfferChecks: [], token: token, flow: flow, ruleId: ruleId)
+        } catch let cancelled as ContextRuleEditFollowUpsCancelled {
+            activityLog.info("Passkey follow-ups cancelled; the submitted changes are kept.")
+            await presentEditResult(
+                cancelled.result,
+                pendingOfferChecks: cancelled.pendingOfferChecks,
+                token: token,
+                flow: flow,
+                ruleId: ruleId
+            )
+        } catch where editFollowUps.isCurrent(token) {
             handleEditSubmissionError(error: error, totalOperations: diff.totalOperations)
+        } catch {
+            // A stale submission writes no result.
         }
     }
 

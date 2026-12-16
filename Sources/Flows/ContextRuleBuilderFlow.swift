@@ -26,10 +26,15 @@ public struct ContextRuleResult: Sendable, Equatable {
     /// Sanitised error message when `success` is `false`, otherwise `nil`.
     public let error: String?
 
-    public init(success: Bool, hash: String?, error: String?) {
+    /// The passkeys the form registered that the new rule holds; empty unless
+    /// `success` is `true`.
+    public let registeredPasskeys: [OZExternalSigner]
+
+    public init(success: Bool, hash: String?, error: String?, registeredPasskeys: [OZExternalSigner] = []) {
         self.success = success
         self.hash = hash
         self.error = error
+        self.registeredPasskeys = registeredPasskeys
     }
 }
 
@@ -243,7 +248,9 @@ extension ContextRuleFlow {
     ///     entries included in `selectedSigners`.
     ///   - ed25519Secrets: Map of `Ed25519SecretKey` → 32 raw secret bytes for
     ///     any Ed25519 entries included in `selectedSigners`.
-    /// - Returns: ``ContextRuleResult`` carrying success / hash / error.
+    ///   - registeredPasskeys: The passkeys the form registered.
+    /// - Returns: ``ContextRuleResult`` carrying success / hash / error and, on
+    ///   success, the passkeys of `registeredPasskeys` that `signers` holds.
     /// - Throws: ``ContextRuleFlowError/alreadyInProgress`` when reentered,
     ///   ``SmartAccountWalletException/NotConnected`` when no wallet is connected,
     ///   ``ContextRuleFlowError/policyEncodingFailed(address:reason:)`` when a
@@ -257,7 +264,8 @@ extension ContextRuleFlow {
         policies: [FlowPolicyEntry],
         selectedSigners: [any OZSmartAccountSigner],
         delegatedSecrets: [String: String],
-        ed25519Secrets: [Ed25519SecretKey: Data] = [:]
+        ed25519Secrets: [Ed25519SecretKey: Data] = [:],
+        registeredPasskeys: [OZExternalSigner] = []
     ) async throws -> ContextRuleResult {
         guard !isAdding else { throw ContextRuleFlowError.alreadyInProgress }
         guard demoState.isConnected, let manager = contextRuleManager else {
@@ -300,7 +308,7 @@ extension ContextRuleFlow {
         } catch let MultiSignerRegistrationError.invalidDelegatedSigner(expected) {
             throw ContextRuleFlowError.invalidDelegatedSigner(expected)
         }
-        return handleAddResult(sdkResult)
+        return handleAddResult(sdkResult, signers: signers, registeredPasskeys: registeredPasskeys)
     }
 
     // -------------------------------------------------------------------------
@@ -356,11 +364,23 @@ extension ContextRuleFlow {
         return try params.toScVal()
     }
 
-    private func handleAddResult(_ sdkResult: OZTransactionResult) -> ContextRuleResult {
+    /// The result of a submitted rule; on success it carries the passkeys of
+    /// `registeredPasskeys` that `signers` holds.
+    private func handleAddResult(
+        _ sdkResult: OZTransactionResult,
+        signers: [any OZSmartAccountSigner],
+        registeredPasskeys: [OZExternalSigner]
+    ) -> ContextRuleResult {
         if sdkResult.success {
             let hashFragment = sdkResult.hash.map { truncateAddress($0, chars: 8) } ?? "N/A"
             activityLog.success("Context rule created successfully. Hash: \(hashFragment)")
-            return ContextRuleResult(success: true, hash: sdkResult.hash, error: nil)
+            let stagedKeys = Set(signers.map(\.uniqueKey))
+            return ContextRuleResult(
+                success: true,
+                hash: sdkResult.hash,
+                error: nil,
+                registeredPasskeys: registeredPasskeys.filter { stagedKeys.contains($0.uniqueKey) }
+            )
         }
         let msg = ActivityLogState.redact(sdkResult.error ?? "Unknown error")
         activityLog.error("Failed to create context rule: \(msg)")

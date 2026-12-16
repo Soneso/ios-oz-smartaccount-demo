@@ -289,7 +289,7 @@ extension SignerManagementSection {
                 return
             }
             let entry = EditSignerEntry(
-                signer: newSigner, onChainId: nil, isOriginal: false, isPending: true
+                signer: newSigner, onChainId: nil, isOriginal: false, isRegistered: true
             )
             onAddEntry?(entry)
         } else {
@@ -299,6 +299,7 @@ extension SignerManagementSection {
                 return
             }
             signers.append(newSigner)
+            onPasskeyRegistered?(newSigner)
         }
         availablePasskeys.append(newSigner)
         passkeysLoaded = true
