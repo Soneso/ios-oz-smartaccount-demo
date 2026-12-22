@@ -150,6 +150,12 @@ struct SignerPickerRow: Identifiable {
         }
     }
 
+    /// Shortened credential ID shown under the name of a passkey row; nil otherwise.
+    var credentialLabel: String? {
+        guard kind == .passkey else { return nil }
+        return truncateAddress(signerDisplayIdentifier(for: signer), chars: 6)
+    }
+
     /// G-address for delegated rows; nil otherwise.
     var delegatedAddress: String? {
         (signer as? DelegatedSigner)?.address
@@ -1079,6 +1085,12 @@ private struct SignerRowView: View {
                 case .delegated:
                     EmptyView()
                 }
+            }
+
+            if let credentialLabel = row.credentialLabel {
+                Text(credentialLabel)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(Color.brandOnSurfaceVariant)
             }
 
             if row.isDelegated {

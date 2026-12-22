@@ -125,6 +125,22 @@ struct SignerPickerOZBuildersTests {
 @MainActor
 struct SignerPickerModelTests {
 
+    // --- row labels ---
+
+    @Test("Passkey rows show the start and end of their own credential ID")
+    func passkeyRowsShowCredentialId() {
+        let model = SignerPickerModel(
+            availableSigners: [
+                TransferFixtures.webAuthnSignerInfo(credentialId: "AbCdEfGhIjKlMnOpQrStUvWxYz0"),
+                TransferFixtures.webAuthnSignerInfo(credentialId: "ZyXwVuTsRqPoNmLkJiHgFeDcBa0")
+            ],
+            connectedCredentialId: nil,
+            walletConnector: nil
+        )
+        #expect(model.rows.map(\.displayName) == ["Passkey", "Passkey"])
+        #expect(model.rows.map(\.credentialLabel) == ["AbCdEf...vWxYz0", "ZyXwVu...eDcBa0"])
+    }
+
     // --- toggle gating ---
 
     @Test("Delegated row starts with disabled toggle and `.none` state")
