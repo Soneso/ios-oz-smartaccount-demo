@@ -7,7 +7,7 @@ let package = Package(
         .macOS(.v15)
     ],
     dependencies: [
-        .package(url: "https://github.com/Soneso/stellar-ios-mac-sdk.git", branch: "oz-hardening")
+        .package(url: "https://github.com/Soneso/stellar-ios-mac-sdk.git", from: "3.19.0")
     ],
     targets: [
         // Library carrying all agent logic so the orchestration is unit-testable

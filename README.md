@@ -60,7 +60,7 @@ See [documentation/agent-flow.md](documentation/agent-flow.md) for the end-to-en
 - Xcode 16.0+
 - xcodegen 2.44+ (`brew install xcodegen`)
 - Passkey (WebAuthn) features require the Associated Domains configuration in [PASSKEY_SETUP.md](PASSKEY_SETUP.md). The demo is preconfigured for `soneso.com` (works on the iOS Simulator as-is).
-- The demo builds against the stellar-ios-mac-sdk branch `oz-hardening` (`project.yml`), because it uses SDK features not yet released, such as `confirmPasskeySigner`.
+- stellar-ios-mac-sdk `3.19.0+` (resolved by Xcode on first package fetch from `https://github.com/Soneso/stellar-ios-mac-sdk.git`)
 
 ## Building and Running
 
