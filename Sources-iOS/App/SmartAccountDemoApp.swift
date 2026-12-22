@@ -85,8 +85,8 @@ struct SmartAccountDemoApp: App {
             // ceremonies will fail at point-of-use with an actionable error.
             activityLog.error("Bootstrap: AppleWebAuthnProvider init failed — \(ActivityLogState.redact(actionableMessage(for: error)))")
         }
-        let storage = OZKeychainStorageAdapter()
-        demoState.setStorage(storage)
+        demoState.setStorage(OZKeychainStorageAdapter())
+        demoState.setEarlierWalletStore(UserDefaultsEarlierWalletStore())
 
         // External-wallet connect requires a Reown project ID. When none is
         // configured, the Reown SDK is never initialised and a no-op connector

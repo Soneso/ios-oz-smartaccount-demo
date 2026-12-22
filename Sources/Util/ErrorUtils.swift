@@ -127,6 +127,26 @@ public func actionableMessage(for error: Error) -> String {
 }
 
 // ============================================================================
+// MARK: - Connection Failures
+// ============================================================================
+
+/// Shows and logs a failed connection attempt. A cancelled task does neither; a
+/// cancelled passkey ceremony is logged and not shown.
+@MainActor
+func handleConnectionError(_ error: Error, activityLog: ActivityLogState, _ setError: (String) -> Void) {
+    if error is CancellationError {
+        return
+    }
+    if isUserCancellation(error) {
+        activityLog.info("Passkey authentication cancelled")
+    } else {
+        let redacted = ActivityLogState.redact(actionableMessage(for: error))
+        setError(redacted)
+        activityLog.error("Connection failed: \(redacted)")
+    }
+}
+
+// ============================================================================
 // MARK: - Readable Rule-Selection Errors
 // ============================================================================
 

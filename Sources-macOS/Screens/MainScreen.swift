@@ -21,16 +21,18 @@ import SwiftUI
 ///
 /// - **Not Connected:** Shows a "No wallet connected" placeholder. The macOS
 ///   sidebar already exposes "Create Wallet" and "Connect Wallet" so no
-///   additional CTAs are shown in the detail pane.
+///   additional CTAs are shown in the detail pane. While the app holds a wallet
+///   from an earlier version and none is connected, the pane shows
+///   `EarlierWalletView` and the sidebar leaves out "Create Wallet".
 ///
 /// - **Connected:** Shows `WalletStatusCard` with contract address,
 ///   credential ID, balance, and "Disconnect". Navigation on macOS lives in the
 ///   sidebar, so no navigation grid is injected into `WalletStatusCard`.
 ///   Also shows the `ActivityLogCard`.
 ///
-/// All SDK interactions are delegated to `MainScreenFlow`; this view reads only
-/// from observable state objects (`DemoState`, `ActivityLogState`) and calls
-/// only into the flow.
+/// All SDK interactions are delegated to `MainScreenFlow`, and the connect of
+/// `EarlierWalletView` to `WalletConnectionFlow`; this view reads only from
+/// observable state objects (`DemoState`, `ActivityLogState`).
 ///
 /// Kit initialisation:
 /// `RootView` starts the kit and the saved-session restore through
@@ -115,9 +117,14 @@ struct MainScreen: View {
             ContentUnavailableView(
                 "No Wallet Connected",
                 systemImage: "wallet.bifold",
-                description: Text("Use the sidebar to create a new wallet or connect an existing smart account.")
+                description: demoState.earlierWallet == nil
+                    ? Text("Use the sidebar to create a new wallet or connect an existing smart account.")
+                    : nil
             )
             .symbolRenderingMode(.hierarchical)
+            if let wallet = demoState.earlierWallet {
+                EarlierWalletView(wallet: wallet)
+            }
         }
         .listRowBackground(Color.clear)
     }

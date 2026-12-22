@@ -47,6 +47,17 @@ public struct WalletConnectOptions: Sendable, Equatable {
 }
 
 // ============================================================================
+// MARK: - EarlierWallet
+// ============================================================================
+
+/// The passkey and address of a wallet from an earlier version of the app.
+public struct EarlierWallet: Sendable, Equatable {
+
+    let credentialId: String
+    let contractId: String
+}
+
+// ============================================================================
 // MARK: - PendingDeployResult
 // ============================================================================
 

@@ -99,6 +99,10 @@ public final class DemoState: ObservableObject {
     /// at rest. See PASSKEY_SETUP.md for the iOS/macOS storage security model.
     public private(set) var storage: OZStorageAdapter?
 
+    /// The app's store for a wallet from an earlier version, injected at app
+    /// startup. Without one, the start skips its own read of the stored session.
+    private(set) var earlierWalletStore: (any EarlierWalletStoreType)?
+
     /// Platform external wallet connector.
     ///
     /// Injected at app startup. On iOS this is a `ReownWalletHandler` that
@@ -119,6 +123,13 @@ public final class DemoState: ObservableObject {
     ///
     /// Screens observe this value to render connected / disconnected UI.
     @Published public private(set) var connectionState: ConnectionState = .disconnected
+
+    /// The saved wallet from an earlier version of the app, loaded when the
+    /// start ends.
+    @Published private(set) var earlierWallet: EarlierWallet?
+
+    /// While true, Create Wallet is not offered.
+    var offersEarlierWallet: Bool { earlierWallet != nil && !isConnected }
 
     /// Grows whenever the connection ends or moves to another contract, so a
     /// balance read started for one wallet can tell that its wallet is gone.
@@ -280,6 +291,14 @@ public final class DemoState: ObservableObject {
     /// Must be called once, in the App entry point's init(), before any view body runs.
     public func setStorage(_ adapter: OZStorageAdapter?) {
         storage = adapter
+    }
+
+    func setEarlierWalletStore(_ store: any EarlierWalletStoreType) {
+        earlierWalletStore = store
+    }
+
+    func setEarlierWallet(_ wallet: EarlierWallet?) {
+        earlierWallet = wallet
     }
 
     /// Sets the platform external wallet connector.

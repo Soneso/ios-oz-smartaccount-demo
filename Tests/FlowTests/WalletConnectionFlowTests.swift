@@ -285,10 +285,11 @@ struct WalletConnectionNetworkErrorTests {
 @Suite("WalletConnectionFlow: Finalize Ambiguous")
 struct WalletConnectionFinalizeTests {
 
-    // Finalize with chosen contract — Connected, no second WebAuthn prompt
-    @Test("finalizeAmbiguous — connects the supplied credentialId and contract without a prompt")
+    // The SDK prompts for the named passkey unless this device approved it for
+    // the wallet, so the options need no `prompt`.
+    @Test("finalizeAmbiguous connects exactly the supplied credentialId and contract, without the prompt option")
     @MainActor
-    func finalizeAmbiguousNoReauth() async throws {
+    func finalizeAmbiguousNamesPasskeyAndContract() async throws {
         let ops = MockConnectionOperations()
         ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
         ops.connectionAfterConnect = WalletConnectionFixtures.connection()
@@ -300,9 +301,186 @@ struct WalletConnectionFinalizeTests {
         )
 
         #expect(result != nil)
-        #expect(ops.lastConnectOptions?.prompt == false, "finalizeAmbiguous must not re-prompt WebAuthn")
+        #expect(ops.lastConnectOptions?.prompt == false, "a named passkey needs no prompt option")
         #expect(ops.connectWalletCallCount == 1)
         #expect(ops.lastConnectOptions?.credentialId == WalletConnectionFixtures.credentialId)
         #expect(ops.lastConnectOptions?.contractId == WalletConnectionFixtures.contractId)
+    }
+}
+
+// ============================================================================
+// MARK: - Wallet from an earlier version
+// ============================================================================
+
+@Suite("WalletConnectionFlow: Wallet from an earlier version", .timeLimit(.minutes(1)))
+@MainActor
+struct WalletConnectionEarlierWalletTests {
+
+    private let saved = WalletConnectionFixtures.earlierWallet
+    private let other = WalletConnectionFixtures.earlierWallet2
+
+    /// A flow whose app start has run.
+    private func startedFlow(
+        _ store: InMemoryEarlierWalletStore, ops: MockConnectionOperations = MockConnectionOperations()
+    ) async -> WalletConnectionFlowDeps {
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops, walletStore: store)
+        await deps.flow.restoreSavedSession().value
+        return deps
+    }
+
+    @Test("A session the restore does not connect is saved and shown before the restore ends")
+    func startSavesSessionWallet() async {
+        let ops = MockConnectionOperations()
+        ops.sessionWallet = saved
+        let suspension = TestSuspension()
+        ops.sessionSuspension = suspension
+        let store = InMemoryEarlierWalletStore()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops, walletStore: store)
+        deps.state.setRestoringSession(false)
+
+        let restore = deps.flow.restoreSavedSession()
+        await suspension.waitUntilReached()
+        #expect(deps.state.isRestoringSession)
+        suspension.release()
+        await restore.value
+
+        #expect(store.load() == saved)
+        #expect(deps.state.earlierWallet == saved)
+        #expect(ops.connectWalletCallCount == 1)
+        #expect(ops.lastConnectOptions == WalletConnectOptions())
+        #expect(!deps.state.isRestoringSession)
+    }
+
+    @Test("Without a session the start shows the wallet saved earlier, if there is one")
+    func startWithoutSession() async {
+        let empty = await startedFlow(InMemoryEarlierWalletStore())
+        #expect(empty.state.earlierWallet == nil)
+
+        let deps = await startedFlow(InMemoryEarlierWalletStore(saved))
+        #expect(deps.state.earlierWallet == saved)
+        #expect(deps.log.entries.isEmpty)
+    }
+
+    @Test("A failed session read logs one line and shows the wallet saved earlier")
+    func failedSessionRead() async {
+        let ops = MockConnectionOperations()
+        ops.sessionError = SmartAccountStorageException.readFailed(key: "session")
+
+        let deps = await startedFlow(InMemoryEarlierWalletStore(saved), ops: ops)
+
+        #expect(deps.log.entries.map(\.message) == [
+            "Failed to read the saved session: Storage read failed for key: session"
+        ])
+        #expect(deps.log.entries.first?.level == .error)
+        #expect(deps.state.earlierWallet == saved)
+    }
+
+    @Test("A restore that throws saves nothing and shows the wallet saved earlier")
+    func failedRestore() async {
+        let ops = MockConnectionOperations()
+        ops.connectWalletError = MockNetworkConnectionError()
+        ops.sessionWallet = other
+        let store = InMemoryEarlierWalletStore(saved)
+
+        let deps = await startedFlow(store, ops: ops)
+
+        #expect(store.load() == saved)
+        #expect(deps.state.earlierWallet == saved)
+    }
+
+    @Test("A restore removes the saved wallet only when it connects its contract", arguments: [
+        WalletConnectionFixtures.contractId, WalletConnectionFixtures.contractId2
+    ])
+    func restoreRemovesConnectedWallet(connected: String) async {
+        let ops = MockConnectionOperations()
+        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult(
+            contractId: connected, restoredFromSession: true)
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection(contractId: connected)
+        ops.sessionWallet = other
+        let store = InMemoryEarlierWalletStore(saved)
+
+        let deps = await startedFlow(store, ops: ops)
+
+        let kept = connected == saved.contractId ? nil : saved
+        #expect(store.load() == kept)
+        #expect(deps.state.earlierWallet == kept)
+    }
+
+    @Test("Connect to Your Wallet connects exactly the saved pair and then removes it")
+    func buttonConnectsSavedWallet() async throws {
+        let ops = MockConnectionOperations()
+        let store = InMemoryEarlierWalletStore(other)
+        let deps = await startedFlow(store, ops: ops)
+        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult(
+            credentialId: other.credentialId, contractId: other.contractId)
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection(
+            contractId: other.contractId, credentialId: other.credentialId)
+
+        let result = try await deps.flow.connectEarlierWallet()
+
+        #expect(result == ops.connectWalletResult)
+        #expect(ops.lastConnectOptions == WalletConnectOptions(
+            credentialId: other.credentialId, contractId: other.contractId))
+        #expect(store.load() == nil)
+        #expect(deps.state.earlierWallet == nil)
+    }
+
+    @Test("A connect that throws reaches the caller and keeps the pair, also for the next start")
+    func buttonErrorKeepsWallet() async throws {
+        let ops = MockConnectionOperations()
+        let store = InMemoryEarlierWalletStore(saved)
+        let deps = await startedFlow(store, ops: ops)
+        ops.connectWalletError = MockNetworkConnectionError()
+
+        await #expect(throws: MockNetworkConnectionError.self) {
+            _ = try await deps.flow.connectEarlierWallet()
+        }
+        #expect(deps.state.earlierWallet == saved)
+
+        let next = await startedFlow(store)
+        #expect(next.state.earlierWallet == saved)
+    }
+
+    @Test("The pair is removed before the balances load")
+    func walletRemovedBeforeBalances() async {
+        let ops = MockConnectionOperations()
+        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult()
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection()
+        let balances = FakeBalanceFetcher()
+        let suspension = TestSuspension()
+        balances.suspension = suspension
+        let store = InMemoryEarlierWalletStore(saved)
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops, balances: balances, walletStore: store)
+        deps.state.setEarlierWallet(saved)
+
+        let connect = Task { try await deps.flow.connectEarlierWallet() }
+        await suspension.waitUntilReached()
+        #expect(store.load() == nil)
+        #expect(deps.state.earlierWallet == nil)
+
+        connect.cancel()
+        suspension.release()
+        await #expect(throws: CancellationError.self) {
+            _ = try await connect.value
+        }
+    }
+
+    @Test("Connect with Passkey removes the pair only when it connects its contract", arguments: [
+        WalletConnectionFixtures.contractId, WalletConnectionFixtures.contractId2
+    ])
+    func passkeyConnect(connected: String) async throws {
+        let ops = MockConnectionOperations()
+        let store = InMemoryEarlierWalletStore(saved)
+        let deps = await startedFlow(store, ops: ops)
+        #expect(deps.state.offersEarlierWallet)
+        ops.connectWalletResult = WalletConnectionFixtures.makeConnectedResult(contractId: connected)
+        ops.connectionAfterConnect = WalletConnectionFixtures.connection(contractId: connected)
+
+        _ = try await deps.flow.connectWithPasskey()
+
+        let kept = connected == saved.contractId ? nil : saved
+        #expect(store.load() == kept)
+        #expect(deps.state.earlierWallet == kept)
+        #expect(!deps.state.offersEarlierWallet)
     }
 }

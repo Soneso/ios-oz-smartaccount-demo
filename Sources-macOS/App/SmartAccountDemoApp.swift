@@ -28,7 +28,8 @@ import SwiftUI
 /// Menu-bar commands hosted in the scene's `commands { ... }` block:
 /// - File > New Wallet (Cmd+N) — replaces the standard "New" item and navigates
 ///   the sidebar to the wallet-creation screen via `NavigationIntent`; disabled
-///   while the saved session is restored.
+///   while the saved session is restored and while the app offers the wallet from
+///   an earlier version.
 ///
 /// State-object wiring:
 /// `DemoState`, `ActivityLogState`, `AppThemeState`, and `NavigationIntent` are
@@ -80,6 +81,7 @@ struct SmartAccountDemoMacApp: App {
         }
         let storage = OZKeychainStorageAdapter()
         demoState.setStorage(storage)
+        demoState.setEarlierWalletStore(UserDefaultsEarlierWalletStore())
 
         // The macOS target does not link Reown; inject the no-op connector so
         // shared code that reads `demoState.walletConnector` has a non-nil
@@ -113,7 +115,7 @@ struct SmartAccountDemoMacApp: App {
                     navigationIntent.selectedRoute = .walletCreation
                 }
                 .keyboardShortcut("n", modifiers: .command)
-                .disabled(demoState.isRestoringSession)
+                .disabled(demoState.isRestoringSession || demoState.offersEarlierWallet)
             }
         }
 

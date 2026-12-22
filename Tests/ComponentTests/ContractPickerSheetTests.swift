@@ -16,8 +16,8 @@ import Testing
 // ============================================================================
 // These tests cover the data-driven behaviour of the picker rather than SwiftUI
 // rendering: ambiguous-result handling in the flow, and correct wiring of the
-// credentialId that is forwarded to finalizeAmbiguous without re-prompting
-// WebAuthn.
+// credentialId that is forwarded to finalizeAmbiguous. The SDK prompts for that
+// passkey unless this device has already approved it for the wallet.
 
 @Suite("ContractPickerSheet: Ambiguous flow integration")
 struct ContractPickerSheetTests {
@@ -47,7 +47,7 @@ struct ContractPickerSheetTests {
     }
 
     // After user picks, finalizeAmbiguous uses the original credentialId
-    @Test("After picker selection — finalizeAmbiguous called with original credentialId, no re-auth")
+    @Test("After picker selection, finalizeAmbiguous connects with the original credentialId")
     @MainActor
     func pickerSelectionUsesOriginalCredential() async throws {
         let ops = MockConnectionOperations()
@@ -70,8 +70,8 @@ struct ContractPickerSheetTests {
         )
 
         #expect(finalResult != nil)
-        #expect(ops.lastConnectOptions?.prompt == false, "finalizeAmbiguous must not prompt a second time")
-        // connectWallet called twice: once with the prompt, once for finalize
+        #expect(ops.lastConnectOptions?.prompt == false, "a named passkey needs no prompt option")
+        // connectWallet called twice: the passkey connect, then finalize
         #expect(ops.connectWalletCallCount == 2)
         // finalize must supply the original credentialId
         #expect(ops.lastConnectOptions?.credentialId == WalletConnectionFixtures.credentialId)

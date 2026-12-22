@@ -22,6 +22,8 @@ enum WalletConnectionFixtures {
     static let contractId2 = "CDCYWK73YTYFJZZSJ5V7EDFNHYBG4QN3VUNG2IGD27KJDDPNCZKBCBXK"
     static let credentialId = "dGVzdC1jcmVkZW50aWFsLWlk"
     static let credentialId2 = "c2Vjb25kLWNyZWRlbnRpYWw"
+    static let earlierWallet = EarlierWallet(credentialId: credentialId, contractId: contractId)
+    static let earlierWallet2 = EarlierWallet(credentialId: credentialId2, contractId: contractId2)
 
     static func makeConnectedResult(
         credentialId: String = Self.credentialId,
@@ -91,14 +93,19 @@ enum WalletConnectionFixtures {
     /// `DemoState`, both reading and changing the mock's fake kit connection.
     ///
     /// Balances come from a `FakeBalanceFetcher` and the DEMO token from
-    /// `tokenService`, so no call reaches the network.
+    /// `tokenService`, so no call reaches the network. Without a
+    /// `walletStore` the state has none.
     @MainActor
     static func makeFlow(
         ops: MockConnectionOperations,
         tokenService: MockDemoTokenService? = nil,
-        balances: FakeBalanceFetcher? = nil
+        balances: FakeBalanceFetcher? = nil,
+        walletStore: InMemoryEarlierWalletStore? = nil
     ) -> WalletConnectionFlowDeps {
         let state = DemoState()
+        if let walletStore {
+            state.setEarlierWalletStore(walletStore)
+        }
         let log = ActivityLogState()
         let fetcher = balances ?? FakeBalanceFetcher()
         let mainFlow = MainScreenFlow(
@@ -157,6 +164,12 @@ final class MockConnectionOperations: ConnectionOperationsType, @unchecked Senda
     private(set) var connectWalletCallCount: Int = 0
     private(set) var lastConnectOptions: WalletConnectOptions?
 
+    // Stored session
+    var sessionWallet: EarlierWallet?
+    var sessionError: Error?
+    /// Suspends the next session read until released.
+    var sessionSuspension: TestSuspension?
+
     // Connect to contract; shares `connectionAfterConnect` and `connectSuspension`
     var connectToContractError: Error?
     private(set) var connectToContractCallCount: Int = 0
@@ -196,6 +209,15 @@ final class MockConnectionOperations: ConnectionOperationsType, @unchecked Senda
         }
         if let error = connectWalletError { throw error }
         return connectWalletResult
+    }
+
+    func getSessionWallet() async throws -> EarlierWallet? {
+        if let sessionSuspension {
+            self.sessionSuspension = nil
+            await sessionSuspension.suspend()
+        }
+        if let error = sessionError { throw error }
+        return sessionWallet
     }
 
     /// Connect calls of either kind.
@@ -259,6 +281,23 @@ final class MockConnectionOperations: ConnectionOperationsType, @unchecked Senda
             disconnect: { try await self.disconnect() }
         )
     }
+}
+
+// ============================================================================
+// MARK: - InMemoryEarlierWalletStore
+// ============================================================================
+
+final class InMemoryEarlierWalletStore: EarlierWalletStoreType {
+
+    private var wallet: EarlierWallet?
+
+    init(_ wallet: EarlierWallet? = nil) {
+        self.wallet = wallet
+    }
+
+    func load() -> EarlierWallet? { wallet }
+    func save(_ wallet: EarlierWallet) { self.wallet = wallet }
+    func remove() { wallet = nil }
 }
 
 // ============================================================================

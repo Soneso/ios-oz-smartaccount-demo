@@ -56,10 +56,12 @@ struct RootView: View {
                     Label("Dashboard", systemImage: "house")
                         .tag(Route.main)
                     // Unselectable while the saved session is restored.
-                    Label("Create Wallet", systemImage: "plus.circle")
-                        .tag(Route.walletCreation)
-                        .disabled(demoState.isRestoringSession)
-                        .selectionDisabled(demoState.isRestoringSession)
+                    if !demoState.offersEarlierWallet {
+                        Label("Create Wallet", systemImage: "plus.circle")
+                            .tag(Route.walletCreation)
+                            .disabled(demoState.isRestoringSession)
+                            .selectionDisabled(demoState.isRestoringSession)
+                    }
                     Label("Connect Wallet", systemImage: "link")
                         .tag(Route.walletConnection)
                         .disabled(demoState.isRestoringSession)

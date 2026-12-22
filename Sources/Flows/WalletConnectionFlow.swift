@@ -54,11 +54,12 @@ public enum ConnectionSection: Sendable, Equatable {
 ///
 /// Exists so unit tests can inject a mock without instantiating a real
 /// `OZSmartAccountKit`. The protocol exposes only the subset of
-/// `OZWalletOperations` and `OZCredentialManager` that the flow requires.
+/// `OZWalletOperations`, `OZCredentialManager` and `OZStorageAdapter` that the
+/// flow requires.
 ///
 /// All SDK types are mapped to demo-layer DTOs (`WalletConnectOptions`,
-/// `PendingDeployResult`, `PendingCredentialInfo`) so conforming mocks do not
-/// require `import stellarsdk`.
+/// `EarlierWallet`, `PendingDeployResult`, `PendingCredentialInfo`) so conforming
+/// mocks do not require `import stellarsdk`.
 public protocol ConnectionOperationsType: Sendable {
 
     /// Attempts to connect to a wallet using the provided options.
@@ -66,6 +67,9 @@ public protocol ConnectionOperationsType: Sendable {
     /// Returns the resolved `ConnectionResult`, or `nil` when no wallet was
     /// found and prompting was disabled.
     func connectWallet(options: WalletConnectOptions) async throws -> ConnectionResult?
+
+    /// The passkey and contract of the SDK's stored session, `nil` without one.
+    func getSessionWallet() async throws -> EarlierWallet?
 
     /// Connects to the contract at `contractId` without a passkey and returns
     /// the connected contract.
@@ -119,6 +123,12 @@ public struct ConnectionOperationsAdapter: ConnectionOperationsType, Sendable {
         return sdkResult.map { $0.toConnectionResult() }
     }
 
+    public func getSessionWallet() async throws -> EarlierWallet? {
+        try await kit.config.storage.getSession().map {
+            EarlierWallet(credentialId: $0.credentialId, contractId: $0.contractId)
+        }
+    }
+
     public func connectToContract(contractId: String) async throws -> String {
         try await kit.walletOperations.connectToContract(contractId: contractId).contractId
     }
@@ -152,10 +162,11 @@ public struct ConnectionOperationsAdapter: ConnectionOperationsType, Sendable {
 // MARK: - WalletConnectionFlow
 // ============================================================================
 
-/// Business logic for the wallet connection screen and the restore at app start.
+/// Business logic for the wallet connection screen, the restore at app start and Connect to Your Wallet.
 ///
-/// Implements four connection paths:
+/// Implements five connection paths:
 /// - Restore at app start: reconnects the saved session without a prompt.
+/// - Connect to Your Wallet: connects the wallet from an earlier version of the app.
 /// - Connect with Passkey: session restore, else a passkey prompt.
 /// - Open Wallet by Address: connects a contract without a passkey.
 /// - Pending Deployment actions: retry or delete stored pending credentials.
@@ -224,16 +235,25 @@ public final class WalletConnectionFlow {
     /// screen that started it does not cancel it. A restored wallet is shown with
     /// its balances; without a session nothing is logged; an error is logged
     /// once and leaves the app disconnected.
+    ///
+    /// When the restore returns nil and a session stays stored, its wallet is saved
+    /// in ``DemoState/earlierWalletStore``; a failed read of the session logs its own
+    /// line. A restore that throws saves nothing. The saved wallet is then published
+    /// as ``DemoState/earlierWallet``, however the restore ended.
     @discardableResult
     public func restoreSavedSession() -> Task<Void, Never> {
         demoState.setRestoringSession(true)
         return Task {
             defer { demoState.setRestoringSession(false) }
             do {
-                _ = try await connect(options: WalletConnectOptions()) {}
+                let restored = try await connect(options: WalletConnectOptions()) {}
+                if restored == nil {
+                    await saveSessionWallet()
+                }
             } catch {
                 activityLog.error("Session restore failed: \(ActivityLogState.redact(actionableMessage(for: error)))")
             }
+            demoState.setEarlierWallet(demoState.earlierWalletStore?.load())
         }
     }
 
@@ -282,16 +302,16 @@ public final class WalletConnectionFlow {
     // MARK: - Finalize Ambiguous
     // -------------------------------------------------------------------------
 
-    /// Finalizes a connection when both the credential ID and contract address
-    /// are already known, without re-prompting WebAuthn.
+    /// Connects to a wallet whose credential ID and contract address are already
+    /// known: the choice in the `ContractPickerSheet` after an `.ambiguous`
+    /// result, or the wallet from an earlier version of the app.
     ///
-    /// Used after the `ContractPickerSheet` resolves an `.ambiguous` result: the
-    /// user has already authenticated so we reuse the credential ID from that
-    /// ceremony rather than showing a second WebAuthn prompt.
+    /// The SDK prompts for the passkey unless this device has already approved
+    /// it for the wallet.
     ///
     /// - Parameters:
-    ///   - credentialId: The Base64URL credential ID from the prior ceremony.
-    ///   - contractAddress: The C-address chosen by the user from the picker.
+    ///   - credentialId: The Base64URL credential ID of the wallet's passkey.
+    ///   - contractAddress: The C-address of the wallet.
     /// - Returns: `ConnectionResult.connected` on success, or `nil` on failure.
     /// - Throws: Any SDK error.
     public func finalizeAmbiguous(
@@ -303,6 +323,15 @@ public final class WalletConnectionFlow {
         return try await connect(options: options) {
             activityLog.error("Failed to connect to contract.")
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // MARK: - Connect to Your Wallet
+    // -------------------------------------------------------------------------
+
+    func connectEarlierWallet() async throws -> ConnectionResult? {
+        guard let wallet = demoState.earlierWallet else { return nil }
+        return try await finalizeAmbiguous(credentialId: wallet.credentialId, contractAddress: wallet.contractId)
     }
 
     // -------------------------------------------------------------------------
@@ -395,6 +424,7 @@ public final class WalletConnectionFlow {
             }
             switch result {
             case .connected(_, let contractId, let restoredFromSession):
+                removeEarlierWallet(connectedTo: contractId)
                 if restoredFromSession {
                     activityLog.success("Restored from saved session.")
                 } else {
@@ -408,6 +438,24 @@ public final class WalletConnectionFlow {
             }
             return result
         }
+    }
+
+    private func saveSessionWallet() async {
+        guard let store = demoState.earlierWalletStore else { return }
+        do {
+            if let wallet = try await operations.getSessionWallet() {
+                store.save(wallet)
+            }
+        } catch {
+            let message = ActivityLogState.redact(actionableMessage(for: error))
+            activityLog.error("Failed to read the saved session: \(message)")
+        }
+    }
+
+    private func removeEarlierWallet(connectedTo contractId: String) {
+        guard let store = demoState.earlierWalletStore, store.load()?.contractId == contractId else { return }
+        store.remove()
+        demoState.setEarlierWallet(nil)
     }
 }
 
@@ -424,6 +472,10 @@ public final class WalletConnectionFlow {
 struct NilConnectionOperations: ConnectionOperationsType {
 
     func connectWallet(options: WalletConnectOptions) async throws -> ConnectionResult? {
+        throw PlainError.kitNotInitialized
+    }
+
+    func getSessionWallet() async throws -> EarlierWallet? {
         throw PlainError.kitNotInitialized
     }
 

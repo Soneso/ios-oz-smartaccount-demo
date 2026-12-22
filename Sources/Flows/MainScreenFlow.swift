@@ -14,7 +14,8 @@ import stellarsdk
 ///
 /// This is the single entry point for kit initialisation, balance refresh, and
 /// session teardown on the main screen. The iOS and macOS `MainScreen` views
-/// delegate every SDK interaction here; views must not call into the SDK
+/// delegate every SDK interaction here except the connect of `EarlierWalletView`,
+/// which goes to `WalletConnectionFlow`; views must not call into the SDK
 /// directly.
 ///
 /// Thread safety:

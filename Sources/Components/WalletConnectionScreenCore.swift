@@ -23,8 +23,9 @@ import SwiftUI
 /// - Pending Deployments (conditional; shown when list is non-empty)
 ///
 /// The `ContractPickerSheet` is presented modally when the SDK returns an
-/// `.ambiguous` result so the user can select the target contract without
-/// re-prompting WebAuthn.
+/// `.ambiguous` result so the user can select the target contract. The connect
+/// names that contract and the result's credential; the SDK prompts for the
+/// passkey unless this device has already approved it for the wallet.
 ///
 /// All SDK interactions are delegated to `WalletConnectionFlow`. This view
 /// reads only from observable state objects and calls only into the flow.
@@ -181,7 +182,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
             LoadingButton("Connect with Passkey", loadingLabel: "Connecting...") {
                 try await launchPasskeyConnect()
             } onError: { error in
-                handleConnectionError(error) { passkeyError = $0 }
+                handleConnectionError(error, activityLog: activityLog) { passkeyError = $0 }
             }
             .disabled(buttonsDisabled(section: .passkey))
             .accessibilityHint(disabledHint(section: .passkey))
@@ -237,7 +238,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
             LoadingButton("Open Wallet by Address", loadingLabel: "Opening...") {
                 try await launchOpenByAddress()
             } onError: { error in
-                handleConnectionError(error) { addressError = $0 }
+                handleConnectionError(error, activityLog: activityLog) { addressError = $0 }
             }
             .disabled(buttonsDisabled(section: .address) || !isValidContractAddress(contractAddressInput))
             .accessibilityHint(disabledHint(section: .address))
@@ -384,7 +385,7 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
                     passkeyError = $0
                 }
             } catch {
-                handleConnectionError(error) { passkeyError = $0 }
+                handleConnectionError(error, activityLog: activityLog) { passkeyError = $0 }
             }
         }
     }
@@ -458,19 +459,6 @@ public struct WalletConnectionScreenCore: View { // swiftlint:disable:this type_
             pickerState = WalletConnectionPickerState(credentialId: credentialId, candidates: candidates)
         case nil:
             setError(noResultError)
-        }
-    }
-
-    private func handleConnectionError(_ error: Error, _ setError: (String) -> Void) {
-        if error is CancellationError {
-            return
-        }
-        if isUserCancellation(error) {
-            activityLog.info("Passkey authentication cancelled")
-        } else {
-            let redacted = ActivityLogState.redact(actionableMessage(for: error))
-            setError(redacted)
-            activityLog.error("Connection failed: \(redacted)")
         }
     }
 

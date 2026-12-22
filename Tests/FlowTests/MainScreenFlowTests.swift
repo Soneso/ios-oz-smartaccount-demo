@@ -485,9 +485,19 @@ struct MainScreenFlowBalanceScopeTests {
 @MainActor
 struct MainScreenFlowStartTests {
 
-    /// Storage holding an expired session, which a restore clears and reports.
-    private static func storageWithExpiredSession() async throws -> OZInMemoryStorageAdapter {
+    /// Storage holding an expired session. A restore clears and reports it when this
+    /// device approved its wallet, and keeps it without a credential record.
+    private static func storageWithExpiredSession(approved: Bool = true) async throws -> OZInMemoryStorageAdapter {
         let storage = OZInMemoryStorageAdapter()
+        if approved {
+            try await storage.save(credential: OZStoredCredential(
+                credentialId: WalletConnectionFixtures.credentialId,
+                publicKey: WalletCreationFixtures.validPublicKey,
+                contractId: WalletConnectionFixtures.contractId,
+                deploymentStatus: .deployed,
+                birthWasmHash: DemoConfig.accountWasmHash
+            ))
+        }
         try await storage.saveSession(OZStoredSession(
             credentialId: WalletConnectionFixtures.credentialId,
             contractId: WalletConnectionFixtures.contractId,
@@ -518,6 +528,20 @@ struct MainScreenFlowStartTests {
         #expect(!state.isRestoringSession)
         #expect(await eventually { log.entries.contains { $0.message.hasPrefix("Session expired for ") } })
         #expect(!log.entries.contains { $0.message.hasPrefix("Session restore failed") })
+    }
+
+    @Test("The start saves and shows the wallet of a session the kit does not restore")
+    func startSavesUnrestoredSessionWallet() async throws {
+        let storage = try await Self.storageWithExpiredSession(approved: false)
+        let state = Self.state(storage: storage)
+        let store = InMemoryEarlierWalletStore()
+        state.setEarlierWalletStore(store)
+
+        await MainScreenFlow(demoState: state, activityLog: ActivityLogState()).start()
+
+        #expect(store.load() == WalletConnectionFixtures.earlierWallet)
+        #expect(state.earlierWallet == WalletConnectionFixtures.earlierWallet)
+        #expect(try await storage.getSession() != nil)
     }
 
     @Test("A start whose kit cannot be created settles")

@@ -18,16 +18,18 @@ import SwiftUI
 ///
 /// - **Not Connected:** Shows a "No wallet connected" placeholder with
 ///   "Create Wallet" and "Connect Wallet" primary call-to-action buttons,
-///   disabled while the saved session is restored. Balance, activity log,
-///   and navigation are hidden.
+///   disabled while the saved session is restored, and the activity log. The
+///   balance and the feature navigation grid are hidden. While the app holds a
+///   wallet from an earlier version, `EarlierWalletView` takes the place of
+///   "Create Wallet".
 ///
 /// - **Connected:** Shows `WalletStatusCard` with contract address,
 ///   credential ID, balance row, feature navigation grid, and the "Disconnect"
 ///   button. Also shows the `ActivityLogCard`.
 ///
-/// All SDK interactions are delegated to `MainScreenFlow`; this view reads only
-/// from observable state objects (`DemoState`, `ActivityLogState`) and calls
-/// only into the flow.
+/// All SDK interactions are delegated to `MainScreenFlow`, and the connect of
+/// `EarlierWalletView` to `WalletConnectionFlow`; this view reads only from
+/// observable state objects (`DemoState`, `ActivityLogState`).
 ///
 /// Kit initialisation:
 /// `RootView` starts the kit and the saved-session restore through
@@ -132,7 +134,9 @@ struct MainScreen: View {
             ContentUnavailableView(
                 "No Wallet Connected",
                 systemImage: "wallet.bifold",
-                description: Text("Create a new wallet or connect an existing smart account to get started.")
+                description: demoState.earlierWallet == nil
+                    ? Text("Create a new wallet or connect an existing smart account to get started.")
+                    : nil
             )
             .symbolRenderingMode(.hierarchical)
         }
@@ -141,15 +145,22 @@ struct MainScreen: View {
         .listRowInsets(EdgeInsets())
     }
 
+    /// Create Wallet, or in its place the wallet from an earlier version.
     private var createWalletSection: some View {
         Section {
-            navigationButton(
-                title: "Create Wallet",
-                hint: "Register a passkey and deploy a smart account",
-                style: .primary,
-                route: .walletCreation
-            )
-            .disabled(demoState.isRestoringSession)
+            Group {
+                if let wallet = demoState.earlierWallet {
+                    EarlierWalletView(wallet: wallet)
+                } else {
+                    navigationButton(
+                        title: "Create Wallet",
+                        hint: "Register a passkey and deploy a smart account",
+                        style: .primary,
+                        route: .walletCreation
+                    )
+                    .disabled(demoState.isRestoringSession)
+                }
+            }
             .listRowInsets(Self.fullBleedRowInsets)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
