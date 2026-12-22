@@ -121,9 +121,37 @@ struct WalletConnectionPendingTests {
         #expect(!deployment.deploymentConfirmed)
         #expect(deployment.error == "deployment failed")
         #expect(deps.state.contractId == WalletConnectionFixtures.contractId2)
+        #expect(deps.balances.reads.isEmpty)
     }
 
-    @Test("A retry whose funding failed keeps the new wallet connected and reports the confirmed deployment once")
+    @Test("A retry that fails after the new wallet connected reads its balance; a cancelled read propagates")
+    @MainActor
+    func retryFailureAfterConnectionReadsBalance() async throws {
+        let ops = MockConnectionOperations()
+        ops.deployError = ReferenceError("deployment failed")
+        ops.connectionAfterDeploy = WalletConnectionFixtures.connection()
+        let tokenSvc = MockDemoTokenService()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops, tokenService: tokenSvc)
+
+        let deployment = try await deps.flow.retryPendingDeploy(credentialId: WalletConnectionFixtures.credentialId)
+
+        let message = "Deployment confirmed. A later step failed: deployment failed"
+        #expect(!deployment.success)
+        #expect(deployment.deploymentConfirmed)
+        #expect(deployment.error == message)
+        #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [message])
+        #expect(deps.state.xlmBalance == "100.0")
+        #expect(deps.balances.reads.map(\.account) == [WalletConnectionFixtures.contractId])
+        #expect(tokenSvc.callCount == 0)
+
+        ops.connection = .disconnected
+        deps.balances.errors[DemoConfig.nativeTokenContract] = CancellationError()
+        await #expect(throws: CancellationError.self) {
+            _ = try await deps.flow.retryPendingDeploy(credentialId: WalletConnectionFixtures.credentialId)
+        }
+    }
+
+    @Test("A retry whose funding failed shows the new wallet with its balance and reports the confirmed deployment")
     @MainActor
     func retryWithFailedFundingIsConfirmed() async throws {
         let ops = MockConnectionOperations()
@@ -157,10 +185,40 @@ struct WalletConnectionPendingTests {
         #expect(!deps.log.entries.contains { $0.message.hasPrefix("Contract deployed successfully") })
         #expect(deps.state.contractId == WalletConnectionFixtures.contractId2)
         #expect(deps.state.credentialId == WalletConnectionFixtures.credentialId2)
-        #expect(deps.state.xlmBalance == nil)
+        #expect(deps.state.xlmBalance == "100.0")
         #expect(deps.state.pendingRequestCount == 0)
-        #expect(deps.balances.reads.isEmpty)
+        #expect(deps.balances.reads.map(\.contract) == [DemoConfig.nativeTokenContract])
+        #expect(deps.balances.reads.map(\.account) == [WalletConnectionFixtures.contractId2])
         #expect(tokenSvc.callCount == 0)
+    }
+
+    @Test("After a failed funding, a failed balance read is logged and keeps the outcome; a cancelled one propagates")
+    @MainActor
+    func balanceReadFailureAfterFailedFunding() async throws {
+        let ops = MockConnectionOperations()
+        ops.deployResult = WalletConnectionFixtures.makeDeployPendingResult(
+            fundingFailure: WalletCreationFixtures.fundingError
+        )
+        ops.connectionAfterDeploy = WalletConnectionFixtures.connection()
+        let deps = WalletConnectionFixtures.makeFlow(ops: ops)
+        deps.balances.errors[DemoConfig.nativeTokenContract] = ReferenceError("rpc unavailable")
+
+        let deployment = try await deps.flow.retryPendingDeploy(credentialId: WalletConnectionFixtures.credentialId)
+
+        let message = WalletCreationFixtures.fundingFailedMessage
+        #expect(deployment.deploymentConfirmed)
+        #expect(deployment.error == message)
+        #expect(deps.state.xlmBalance == nil)
+        // The log lists the newest entry first.
+        #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [
+            "Failed to refresh balance: rpc unavailable",
+            message
+        ])
+
+        deps.balances.errors[DemoConfig.nativeTokenContract] = CancellationError()
+        await #expect(throws: CancellationError.self) {
+            _ = try await deps.flow.retryPendingDeploy(credentialId: WalletConnectionFixtures.credentialId)
+        }
     }
 
     @Test("A failed initial XLM read after the deployment reports the confirmed deployment, without a mint")
@@ -184,6 +242,7 @@ struct WalletConnectionPendingTests {
         #expect(deployment.deploymentConfirmed)
         #expect(deployment.error == message)
         #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [message])
+        #expect(balances.reads.map(\.account) == [WalletConnectionFixtures.contractId])
         #expect(tokenSvc.callCount == 0)
         #expect(deps.state.contractId == WalletConnectionFixtures.contractId)
     }

@@ -346,7 +346,7 @@ struct WalletCreationFlowVerificationTests {
         #expect(errors.first?.message.hasPrefix("Credential key format check failed:") == true)
     }
 
-    @Test("32-byte publicKey after the kit connected the new wallet returns the confirmed outcome, logged once")
+    @Test("32-byte publicKey after the kit connected the new wallet: confirmed outcome, logged once, balance read")
     @MainActor
     func invalidPublicKeyAfterConnectionIsConfirmed() async throws {
         let ops = MockWalletOperations()
@@ -364,7 +364,15 @@ struct WalletCreationFlowVerificationTests {
         #expect(result.transactionHash == nil)
         #expect(deps.state.contractId == WalletCreationFixtures.defaultContractId)
         #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [message])
+        #expect(deps.state.xlmBalance == "100.0")
+        #expect(deps.balances.reads.map(\.account) == [WalletCreationFixtures.defaultContractId])
         #expect(tokenSvc.callCount == 0)
+
+        ops.connection = .disconnected
+        deps.balances.errors[DemoConfig.nativeTokenContract] = CancellationError()
+        await #expect(throws: CancellationError.self) {
+            _ = try await deps.flow.createWallet(username: "Heidi", autoSubmit: true)
+        }
     }
 
     @Test("Valid 65-byte publicKey (0x04) passes verification")

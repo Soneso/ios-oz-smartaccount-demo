@@ -342,7 +342,8 @@ public final class WalletCreationFlow {
     /// A failure of step 2 or 3 after the kit connected to a new contract is a
     /// confirmed deployment: the result carries the reconciled IDs and
     /// `laterStepError`, and the message is logged once. A funding failure that
-    /// the SDK returns is a confirmed deployment too and skips step 4.
+    /// the SDK returns is a confirmed deployment too. Of step 4, both run only
+    /// the balance refresh.
     ///
     /// - Parameters:
     ///   - username: Display name for the passkey credential. Must be non-empty.
@@ -385,6 +386,7 @@ public final class WalletCreationFlow {
                 throw error
             } catch {
                 if let confirmed = confirmedCreationResult(after: error, previousContract: previousContract) {
+                    try await mainScreenFlow?.updateBalances()
                     return confirmed
                 }
                 logCreationFailure(error)
@@ -481,7 +483,7 @@ public final class WalletCreationFlow {
     /// provisions the DEMO token.
     ///
     /// A funding failure in `sdkResult` returns the confirmed outcome with
-    /// `laterStepError` instead, without either step.
+    /// `laterStepError` instead, after the balance refresh alone.
     ///
     /// - Throws: `CancellationError` only; refresh and mint failures are logged.
     private func completeCreation(
@@ -489,6 +491,7 @@ public final class WalletCreationFlow {
         onProgress: @MainActor (String) -> Void
     ) async throws -> WalletCreationResult {
         if let fundingFailed = fundingFailureResult(sdkResult) {
+            try await mainScreenFlow?.updateBalances()
             return fundingFailed
         }
         let isDeployed = sdkResult.transactionHash != nil

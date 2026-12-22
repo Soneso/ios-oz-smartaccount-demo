@@ -61,7 +61,7 @@ struct WalletCreationFlowConnectionTests {
         ])
     }
 
-    @Test("A creation whose funding failed keeps the new wallet connected and returns the confirmed outcome")
+    @Test("A creation whose funding failed shows the new wallet with its balance and returns the confirmed outcome")
     @MainActor
     func creationWithFailedFundingIsConfirmed() async throws {
         let ops = MockWalletOperations()
@@ -89,13 +89,42 @@ struct WalletCreationFlowConnectionTests {
         #expect(result.outcome == .confirmedWithLaterFailure(message: message))
         #expect(deps.state.contractId == WalletCreationFixtures.defaultContractId)
         #expect(deps.state.credentialId == WalletCreationFixtures.defaultCredentialId)
-        #expect(deps.state.xlmBalance == nil)
+        #expect(deps.state.xlmBalance == "100.0")
         #expect(deps.state.demoTokenBalance == nil)
         #expect(deps.state.pendingRequestCount == 0)
         #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [message])
         #expect(!deps.log.entries.contains { $0.message.hasPrefix("Wallet created and deployed") })
-        #expect(deps.balances.reads.isEmpty)
+        #expect(deps.balances.reads.map(\.contract) == [DemoConfig.nativeTokenContract])
+        #expect(deps.balances.reads.map(\.account) == [WalletCreationFixtures.defaultContractId])
         #expect(tokenSvc.callCount == 0)
+    }
+
+    @Test("After a failed funding, a failed balance read is logged and keeps the outcome; a cancelled one propagates")
+    @MainActor
+    func balanceReadFailureAfterFailedFunding() async throws {
+        let ops = MockWalletOperations()
+        ops.result = WalletCreationFixtures.validSdkResult(
+            fundResult: OZFundWalletResult(success: false, error: WalletCreationFixtures.fundingError)
+        )
+        ops.connectionAfterCall = WalletCreationFixtures.createdConnection
+        let deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops)
+        deps.balances.errors[DemoConfig.nativeTokenContract] = ReferenceError("rpc unavailable")
+
+        let result = try await deps.flow.createWallet(username: "User", autoSubmit: true)
+
+        let message = WalletCreationFixtures.fundingFailedMessage
+        #expect(result.outcome == .confirmedWithLaterFailure(message: message))
+        #expect(deps.state.xlmBalance == nil)
+        // The log lists the newest entry first.
+        #expect(deps.log.entries.filter { $0.level == .error }.map(\.message) == [
+            "Failed to refresh balance: rpc unavailable",
+            message
+        ])
+
+        deps.balances.errors[DemoConfig.nativeTokenContract] = CancellationError()
+        await #expect(throws: CancellationError.self) {
+            _ = try await deps.flow.createWallet(username: "User", autoSubmit: true)
+        }
     }
 
     @Test("A new contract without a credential does not count as a confirmed creation")
@@ -115,6 +144,7 @@ struct WalletCreationFlowConnectionTests {
         #expect(deps.state.contractId == WalletCreationFixtures.defaultContractId)
         #expect(deps.state.credentialId == nil)
         #expect(!deps.log.entries.contains { $0.message.hasPrefix("Deployment confirmed.") })
+        #expect(deps.balances.reads.isEmpty)
     }
 
     @Test("Cancellation after the kit connected rethrows it with the reconciled state and no result")

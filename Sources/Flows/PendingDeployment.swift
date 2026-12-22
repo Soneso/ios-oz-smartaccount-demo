@@ -131,9 +131,11 @@ extension MainScreenFlow {
     /// A failure of the deployment or of the initial XLM read counts as a
     /// confirmed deployment when the kit is connected to `credentialId` with a
     /// contract other than the one connected before the call. A funding
-    /// failure that the deployment returns is a confirmed deployment. Provisioning
-    /// stops at a failure; a DEMO mint failure is logged and leaves the
-    /// deployment successful.
+    /// failure that the deployment returns is a confirmed deployment. When the
+    /// SDK call throws or the funding fails after a confirmed deployment, the
+    /// balances are refreshed, and a failed read is logged. Provisioning stops at
+    /// a failure; a DEMO mint failure is logged and leaves the deployment
+    /// successful.
     ///
     /// - Parameters:
     ///   - credentialId: The base64URL credential ID of the pending credential.
@@ -157,15 +159,24 @@ extension MainScreenFlow {
             onProgress("Deploying contract...")
 
             let deployment: PendingDeployResult
-            let xlmBalance: String
             do {
                 deployment = try await demoState.reconcilingConnection(read: readConnection, deploy)
-                // The SDK returns a funding failure only after the network
-                // confirmed the deployment and the kit connected the wallet.
-                if let fundingFailure = deployment.fundingFailure {
-                    return failedDeployment(fundingFailure, confirmed: true)
-                }
-                activityLog.success("Contract deployed successfully: \(truncateAddress(deployment.contractId))")
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                return try await refreshingBalances(
+                    after: failedDeployment(error, credentialId: credentialId, previousContract: previousContract)
+                )
+            }
+            // The SDK returns a funding failure only after the network
+            // confirmed the deployment and the kit connected the wallet.
+            if let fundingFailure = deployment.fundingFailure {
+                return try await refreshingBalances(after: failedDeployment(fundingFailure, confirmed: true))
+            }
+            activityLog.success("Contract deployed successfully: \(truncateAddress(deployment.contractId))")
+
+            let xlmBalance: String
+            do {
                 xlmBalance = try await fetchXlmBalance(for: deployment.contractId)
                 demoState.setXlmBalance(xlmBalance)
             } catch let error as CancellationError {
@@ -173,18 +184,29 @@ extension MainScreenFlow {
             } catch {
                 return failedDeployment(error, credentialId: credentialId, previousContract: previousContract)
             }
-
-            let provisioning = try await provisionDeployedWallet(deployment.contractId, onProgress: onProgress)
-            return DeploymentResult(
-                success: true,
-                deploymentConfirmed: true,
-                xlmBalance: xlmBalance,
-                demoTokenBalance: provisioning.balance,
-                demoMintError: provisioning.mintError,
-                transactionHash: deployment.transactionHash,
-                error: nil
-            )
+            return try await provisionedDeployment(deployment, xlmBalance: xlmBalance, onProgress: onProgress)
         }
+    }
+
+    /// Provisions the DEMO token to the deployed and funded wallet and builds
+    /// the successful result.
+    ///
+    /// - Throws: `CancellationError` only; a mint failure is logged.
+    private func provisionedDeployment(
+        _ deployment: PendingDeployResult,
+        xlmBalance: String,
+        onProgress: (String) -> Void
+    ) async throws -> DeploymentResult {
+        let provisioning = try await provisionDeployedWallet(deployment.contractId, onProgress: onProgress)
+        return DeploymentResult(
+            success: true,
+            deploymentConfirmed: true,
+            xlmBalance: xlmBalance,
+            demoTokenBalance: provisioning.balance,
+            demoMintError: provisioning.mintError,
+            transactionHash: deployment.transactionHash,
+            error: nil
+        )
     }
 
     /// Provisions the DEMO token to a deployed wallet when a DEMO token service
@@ -207,6 +229,16 @@ extension MainScreenFlow {
             onRefreshBalances: { try await self.updateDemoTokenBalance() },
             recipientContractId: contractId
         )
+    }
+
+    /// Refreshes the balances when `failure` is a confirmed deployment, and returns `failure`.
+    ///
+    /// - Throws: `CancellationError` only; a failed read is logged.
+    private func refreshingBalances(after failure: DeploymentResult) async throws -> DeploymentResult {
+        if failure.deploymentConfirmed {
+            try await updateBalances()
+        }
+        return failure
     }
 
     /// Classifies a failed deployment against the reconciled `DemoState` and
